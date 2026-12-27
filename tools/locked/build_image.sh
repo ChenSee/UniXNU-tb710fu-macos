@@ -17,6 +17,8 @@ case $KERNEL in RUN:*)
 *) cp "$KERNEL" "$W/kernel.raw";; esac
 cd "$W"
 $PY -I "$DIAG/mksyms.py" kernel.raw kernel.syms
+# A 16 KiB-page kernel needs a loader that places it modulo 32 MiB; the wrong pair hangs right after hand-off.
+$PY -I "$DIAG/check_align.py" kernel.raw kernel.syms "$CARRIER"
 $PY -I "$DIAG/probe_fileset.py" kernel.raw kernel.s12 --no-reset | tail -1
 $PY -I "$DIAG/probe_klog.py" kernel.s12 kernel.out --syms kernel.syms --extra-args "$EXTRA_ARGS" | tail -3
 rm kernel.s12
