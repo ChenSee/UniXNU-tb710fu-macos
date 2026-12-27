@@ -2,8 +2,10 @@
 // Runs under /usr/bin/osascript -l JavaScript (no compiler on the tablet).  With the pogo keyboard
 // detached (sysctl kern.tb710fu_pogo_attached = 0) it appears when a text field gets focus and
 // hides when focus leaves; with the keyboard attached it stays hidden.
-// Keys are posted as HID keyboard events, so the selected input source (Korean 2-Set, ABC) applies.
-// osascript needs the "Device control and data access" (Accessibility) permission to post events.
+// Keys go to the touch driver's virtual hardware keyboard (Tb710fuInput, feature report 7), so the
+// selected input source applies and typing needs no permission.  If that device is missing, keys are
+// posted as events instead, which needs "Device control and data access" (Accessibility).
+// Showing the keyboard when a text field gets focus needs that permission either way.
 ObjC.import('Cocoa');
 ObjC.import('CoreGraphics');
 ObjC.import('ApplicationServices');
@@ -91,11 +93,67 @@ function postKey(code, down, flags) {
   $.CGEventSetFlags(ev, flags);                // always, also 0: new events inherit session flags
   $.CGEventPost(0, ev);                        // kCGHIDEventTap
 }
+// USB HID usage (page 7) of each macOS virtual key code used above.
+const USAGE = {};
+function usages(names, first) { names.forEach(function (n, i) { USAGE[K[n]] = first + i; }); }
+usages('abcdefghijklmnopqrstuvwxyz1234567890'.split(''), 0x04);
+usages(['ret', 'esc', 'del', 'tab', 'space', '-', '=', '[', ']', '\\'], 0x28);
+usages([';', "'", '`', ',', '.', '/'], 0x33);
+usages(['home', 'pgup', 'fdel', 'end', 'pgdn', 'right', 'left', 'down', 'up'], 0x4a);
+const HID_MODS = [[CTRL, 1], [SHIFT, 2], [ALT, 4], [CMD, 8]];
+
+// 12-byte packet of Opd2515KbdProto.h: id 7, version 1 | op, modifiers, six keys, two zeros, checksum.
+// op 1 sets the keys that are down; op 3 releases everything.
+function hidPacket(op, modifiers, usage) {
+  const p = [7, 0x10 | op, modifiers, usage, 0, 0, 0, 0, 0, 0, 0];
+  return p.concat(p.reduce(function (x, b) { return x ^ b; }, 0x5a));
+}
+function bytesToData(p) {                     // the bridge takes no byte arrays; length is a multiple of 3
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let s = '';
+  for (let i = 0; i < p.length; i += 3) {
+    const n = p[i] << 16 | p[i + 1] << 8 | p[i + 2];
+    s += A[n >> 18] + A[n >> 12 & 63] + A[n >> 6 & 63] + A[n & 63];
+  }
+  return $.NSData.alloc.initWithBase64EncodedStringOptions($(s), 0);
+}
+ObjC.bindFunction('IOHIDManagerCreate', ['id', ['id', 'unsigned int']]);
+ObjC.bindFunction('IOHIDManagerSetDeviceMatching', ['void', ['id', 'id']]);
+ObjC.bindFunction('IOHIDManagerCopyDevices', ['id', ['id']]);
+ObjC.bindFunction('IOHIDDeviceOpen', ['int', ['id', 'unsigned int']]);
+ObjC.bindFunction('IOHIDDeviceSetReport', ['int', ['id', 'int', 'long', 'void *', 'long']]);
+let hidManager = null, hidDevice = null;      // the manager must outlive its device
+function hidSend(op, modifiers, usage) {
+  if (!hidDevice) return false;
+  const data = bytesToData(hidPacket(op, modifiers, usage));
+  const rc = $.IOHIDDeviceSetReport(hidDevice, 2, 7, data.bytes, 12);   // 2 = feature report
+  if (rc !== 0) { console.log('virtual keyboard rc ' + rc + ', posting events instead'); hidDevice = null; }
+  return rc === 0;
+}
+function openHid() {
+  try {
+    const match = $.NSMutableDictionary.dictionary;
+    match.setObjectForKey($.NSNumber.numberWithInt(0x27c6), $('VendorID'));
+    match.setObjectForKey($.NSNumber.numberWithInt(0x9969), $('ProductID'));
+    hidManager = $.IOHIDManagerCreate($(), 0);
+    $.IOHIDManagerSetDeviceMatching(hidManager, match);
+    const found = $.IOHIDManagerCopyDevices(hidManager);
+    if (found.isNil() || Number(found.count) === 0) { console.log('no virtual keyboard device'); return false; }
+    const device = found.anyObject, rc = $.IOHIDDeviceOpen(device, 0);
+    if (rc !== 0) { console.log('virtual keyboard open rc ' + rc); return false; }
+    hidDevice = device;
+  } catch (e) { console.log('virtual keyboard failed: ' + e); hidDevice = null; }
+  // The driver has no timeout: release a key left down by an earlier run that died while it was held.
+  return hidSend(3, 0, 0);
+}
+
 // The key goes down with the touch and up when the finger lifts.  Posting both at once left space,
 // arrows and delete waiting in the app until the next key.
 let down = null;
 function post(code, flags) {
   release();
+  const modifiers = HID_MODS.reduce(function (m, h) { return flags & h[0] ? m | h[1] : m; }, 0);
+  if (hidSend(1, modifiers, USAGE[code])) { down = {hid: true}; return; }
   const used = MOD_KEYS.filter(function (m) { return flags & m[0]; });
   let now = 0;
   used.forEach(function (m) { now |= m[0]; postKey(m[1], true, now); });
@@ -105,11 +163,13 @@ function post(code, flags) {
 function release() {
   if (!down) return;
   const d = down; down = null;
+  if (d.hid) { hidSend(3, 0, 0); return; }
   postKey(d.code, false, d.flags | keyFlags(d.code));
   let now = d.flags;
   d.used.reverse().forEach(function (m) { now &= ~m[0]; postKey(m[1], false, now); });
 }
 function repeatDown() {
+  if (down.hid) return;                        // macOS repeats a held hardware key itself
   const ev = $.CGEventCreateKeyboardEvent($(), down.code, true);
   $.CGEventSetFlags(ev, down.flags | keyFlags(down.code));
   $.CGEventSetIntegerValueField(ev, 8, 1);     // kCGKeyboardEventAutorepeat
@@ -497,9 +557,11 @@ function run(argv) {
   pretendDetached = !!argv && argv.indexOf('--detached') >= 0;
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy(1);                       // accessory: no Dock icon, no menu bar
+  const hid = openHid();
+  console.log(hid ? 'typing through the virtual hardware keyboard' : 'typing through posted events');
   try {
     if (!$.AXIsProcessTrusted()) {
-      console.log('no Accessibility permission for osascript: keys will not reach other apps');
+      console.log('no Accessibility permission for osascript: the keyboard cannot open by itself' + (hid ? '' : ' and keys will not reach other apps'));
       const opts = $.NSDictionary.dictionaryWithObjectForKey($.NSNumber.numberWithBool(true), $('AXTrustedCheckOptionPrompt'));
       $.AXIsProcessTrustedWithOptions(opts);
     }

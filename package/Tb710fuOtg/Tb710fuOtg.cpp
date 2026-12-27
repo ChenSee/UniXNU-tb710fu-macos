@@ -1744,7 +1744,12 @@ extern "C" void tb710fu_otg_ucsi_update(int connected, int usb, int partner, uin
     }
     int nextRole = gRoleWanted;
     gCableDetached = connected == 0;
-    if (connected != 0 && (partner == 2 || partner == 4)) {
+    // A plain USB-C PD charger can also report itself as UFP: we take power from it (bit 20 clear) by PD
+    // (mode 3) and it names neither USB nor alternate mode (bits 21, 22).  Starting the host for it
+    // would also hold off sleep while charging.  A dock sets a flag later and is then seen here again.
+    // (chenyuhao0628/legion-y700-gen4-macos, pitfall 69)
+    const bool pdCharger = partner == 2 && ((status >> 16) & 7u) == 3u && !(status & (7u << 20));
+    if (connected != 0 && (partner == 2 || partner == 4) && !pdCharger) {
         nextRole = kRoleHost;
     } else if (connected != 0 && partner == 1) {
         nextRole = kRoleDevice;

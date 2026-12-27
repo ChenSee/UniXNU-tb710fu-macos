@@ -1,4 +1,4 @@
-# 인수인계 (2026-12-25)
+# 인수인계 (2026-12-27)
 
 Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 macOS 27.3이 슬롯 b로 네이티브 부팅한다. 슬롯 a는 안드로이드(KernelSU 루트)다.
 
@@ -10,6 +10,16 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 | `slot-b-6g-tp` | 위 + 트랙패드 누른 채 끌기 | 실기 확인 |
 | `slot-b-6g-x4` (커널 2b3909e) | 위 + 원격 로그인 유지, macOS 밝기 조절, X4 코어 우선 | 부팅·밝기·원격 로그인 유지·Wi-Fi 실기 확인. X4 사용 약 2배(할 일 2) |
 | `slot-b-6g-hw` (커널은 x4와 같음) | 위 + 소리·센서·동영상 파일, Bluetooth | **지금 설치됨.** Bluetooth 켜짐, 조도·가속도·방향 센서, 자동 밝기, 스피커 재생(앰프 4개 출력) 실기 확인 |
+
+### 브랜치 `locked-bl-pl367` (2026-12-27, 실기 미확인)
+
+원본 `dev`(fec02b4, pl367)를 합쳤다: X4 3.3 GHz, UFS 읽기 경로, 스케줄러·유휴 전력, GPU 클럭. 커널과 GPU addon을 CI에서 빌드하고 있고, 태블릿에서는 아직 부팅하지 않았다. 할 일 2·3은 이 브랜치에서 이어 간다.
+
+- 원본과 다르게 둔 것: 0019(슬롯 b를 0x7F로 표시)는 뺐다. 두 손가락 끌기, 밝기 하한, 오디오 마운트 로그는 우리 것을 유지했다. 우리 0023의 X4 마스크는 원본 0039·0048·0050으로 바꿨다. `uefi-lzma.yml`과 `tools/ci_firmware.py`는 지웠다(원본이 unixnu-tb710uefi로 옮김. `locked-bl` 기록에 있음).
+- 첫 이미지는 지금의 6 GiB 메모리 창으로 만든다. 7.14 GiB는 그다음에 따로 시험한다(ADT의 `owned_memory_outside_reserved`, 커널 0044, 펌웨어 unixnu-tb710uefi@d4a545c의 메모리 표).
+- Y700 Gen 4 포트(chenyuhao0628/legion-y700-gen4-macos, BSD-2-Clause-Patent)에서 가져온 것: USB 호스트 중 잠자기 막기(함정 64), PD 충전기를 USB 기기로 보지 않기(69), ADT `no-effaceable-storage=1`(79. 설치용 ADT에는 따로 넣어야 함), 화면 키보드의 가상 하드웨어 입력(아래).
+- Y700에서 다음에 가져올 후보: ① 배터리 충전 제한 80 %(BATTMGR 0x31 속성 10에 0 또는 원래 값을 쓴다. 우리 `Tb710fuBattmgr`은 이 속성을 읽기만 한다. 원래 값은 우리 기기에서 읽어야 하고 13 A를 그대로 쓰면 안 된다) ② UFS 완료 처리 전용 스레드(우선순위 93, `UfsDeliverPool.h`) ③ USB-C 확장 화면(우리 것은 복제 전용). GPU IFPC는 충돌 사례(72) 때문에 넣지 않는다.
+- `slot-b-6g-dim`: 밝기가 끝없이 내려가던 문제를 고친 이미지. `VERIFY PASS`, 아직 쓰지 않음. 먼저 개인 백업을 한다.
 
 지금 슬롯 b는 1회용으로 부팅했으므로, **macOS를 재시동하면 안드로이드로 간다.** 돌아오려면 안드로이드에서 KernelSU 앱 → 모듈 "Reboot to macOS"(v2)를 누른다.
 
@@ -76,6 +86,7 @@ gh auth login                                           # CI 산출물을 받을
 ## 화면 키보드
 
 `tools/macos/tb710fu-osk.js`(JXA, 컴파일 불필요)를 `/Users/Shared/TB710FU/`에, `tb710fu-osk.plist`를 `~/Library/LaunchAgents/`에 둔다. 고친 뒤 `launchctl kickstart -k gui/$(id -u)/local.tb710fu.osk`. 회귀 시험은 `test-osk.js`.
+키는 터치 드라이버의 가상 하드웨어 키보드로 보낸다(HID 0x27c6:0x9969, feature report 7, 규격은 `package/Tb710fuInput/Opd2515KbdProto.h`). 장치가 없거나 오류가 나면 예전 방식(CGEvent)으로 돌아가고, 어느 쪽인지 `/tmp/tb710fu-osk.log`에 찍는다. 입력칸을 누를 때 저절로 뜨는 것은 여전히 "기기 제어 및 데이터 접근" 권한이 필요하다. **2026-12-27 변경, 실기 미확인.** 태블릿에는 아직 예전 파일이 있다.
 JXA 함정: NSInteger는 문자열로 온다(`Number()` 필요). 구조체를 받는 메서드는 재정의할 수 없다. CGColor를 넘기면 죽는다.
 
 ## 할 일 (중요한 순서)
