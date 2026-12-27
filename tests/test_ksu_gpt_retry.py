@@ -2,7 +2,7 @@
 """Run ksu-switch-to-macos/gpt-retry.sh on small fake disks and compare with slot-b-retry.py's edit.
 usage: test_ksu_gpt_retry.py            local sh
        test_ksu_gpt_retry.py --adb ADB  the tablet's own sh, files under /data/local/tmp only"""
-import os, pathlib, struct, subprocess, sys, tempfile, zlib
+import os, pathlib, struct, subprocess, sys, tempfile, unittest, zlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'tools/locked/ksu-switch-to-macos/gpt-retry.sh'
 SS, SECTORS, IDX, COUNT, ES = 4096, 64, 40, 64, 128
@@ -49,15 +49,28 @@ def run(d, adb):
         return r.returncode == 0, img.read_bytes(), r.stdout + r.stderr
 
 
-adb = sys.argv[2] if sys.argv[1:2] == ['--adb'] else None
 last = SECTORS - 1
 cases = [('active, 7 tries', disk(0x3F), True), ('active, 1 try', disk(0x0F), True), ('active, 0 tries', disk(0x07), True),
          ('not active', disk(0x3B), False), ('marked successful', disk(0x7F), False), ('other partition', disk(0x3F, 'boot_a'), False),
          ('longer name', disk(0x3F, 'boot_bx'), False), ('bad primary header', disk(0x3F, spoil=SS + 40), False),
          ('bad primary entries', disk(0x3F, spoil=2 * SS + 5), False), ('bad backup header', disk(0x3F, spoil=last * SS + 40), False),
          ('bad backup entries', disk(0x3F, spoil=(last - 2) * SS + 5), False)]
-fails = 0
-for label, d, good in cases:
-    ok, got, log = run(d, adb); right = ok == good and got == (expected(d) if good else d); fails += not right
-    print('ok  ' if right else 'FAIL', label, '-', log.strip().replace('\n', ' | ')[:110])
-sys.exit(1 if fails else 0)
+
+
+def check(adb=None):
+    fails = []
+    for label, d, good in cases:
+        ok, got, log = run(d, adb)
+        right = ok == good and got == (expected(d) if good else d)
+        if not right: fails.append(label)
+        print('ok  ' if right else 'FAIL', label, '-', log.strip().replace('\n', ' | ')[:110])
+    return fails
+
+
+class GptRetry(unittest.TestCase):
+    def test_fake_disks(self):
+        self.assertEqual(check(), [])
+
+
+if __name__ == '__main__':
+    sys.exit(1 if check(sys.argv[2] if sys.argv[1:2] == ['--adb'] else None) else 0)

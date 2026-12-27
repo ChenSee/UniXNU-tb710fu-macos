@@ -15,7 +15,8 @@ HARNESS = '''#include <stdio.h>
 #include <string.h>
 #include <stddef.h>
 static size_t kcat(char *d, const char *s, size_t cap) { size_t n = strlen(d), m = strlen(s);
-  if (n + m < cap) memcpy(d + n, s, m + 1); return n + m; }
+  if (n + m < cap) { memcpy(d + n, s, m + 1); }
+  return n + m; }
 #define strlcat kcat
 %s
 %s
