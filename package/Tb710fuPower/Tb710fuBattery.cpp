@@ -9,8 +9,11 @@
 // ring and signal an IOInterruptEventSource (no provider: a software event), so its thread never waits for this
 // driver. One request is in flight at a time; a 2 s timer gives up on an unanswered one. Battery notifications
 // start a refresh at once, and a 60 s timer refreshes in any case (the fields that hardly change, every tenth
-// time). Charging itself is the DSP firmware's; the only write is the input current limit on a computer's USB port,
-// and only when the boot argument usb-sdp-ma asks for it.
+// time). Charging itself is the DSP firmware's. Two things are written, each only when asked for: the input current
+// limit on a computer's USB port (boot argument usb-sdp-ma), and the battery's charge current for the charge limit
+// (boot argument tb710fu-charge-limit or sysctl kern.tb710fu_charge_limit, percent, 0 off). The limit is undone
+// before a restart or power off, and while the battery charges towards it the system does not sleep: asleep, nothing
+// here would stop the charging at the limit.
 //
 // The transport is a separate subsystem (Tb710fuPowerLink.h). Without it the driver prints one line saying so and
 // does not register: a power source with no readings would read as an empty battery.
@@ -21,6 +24,8 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <IOKit/IOMessage.h>
 #include <kern/clock.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
@@ -28,6 +33,8 @@
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include "QcomUcsi.h"
 #include "QcomAltmode.h"
 extern "C" {
@@ -116,7 +123,9 @@ class Tb710fuBattery : public IOPMPowerSource {
     QcomAltmode altmode = {};
     uint32_t ucsiPending = 0;
     bool ucsiEnabled = true;
-    uint32_t sdpLimit = 0;
+    IOPMDriverAssertionID awake = kIOPMUndefinedDriverAssertionID;
+    bool awakeHeld = false;
+    int chargeHeldLogged = 0;
     Tb710fuPowerLink *link = nullptr;
 
     static void linkState(void *context, int up) {
@@ -236,9 +245,37 @@ class Tb710fuBattery : public IOPMPowerSource {
         native_battery_raw[8] = bm.last_timeout;
         native_battery_raw[9] = (bm.valid >> BmCtrlLimit) & 1 ? bm.value[BmCtrlLimit] : -1;
     }
+    // The display still turns off; only the system's sleep waits until the limit is reached or the charger is gone.
+    void holdAwake(bool on) {
+        if (on == awakeHeld) return;
+        IOPMrootDomain *root = IOService::getPMRootDomain();
+        if (!root) return;
+        IOReturn rc = kIOReturnSuccess;
+        if (awake == kIOPMUndefinedDriverAssertionID) {
+            awake = root->createPMAssertion(kIOPMDriverAssertionCPUBit, kIOPMDriverAssertionLevelOn, this,
+                                            "TB710FU charge limit");
+            if (awake == kIOPMUndefinedDriverAssertionID) rc = kIOReturnNoResources;
+        } else {
+            rc = root->setPMAssertionLevel(awake, on ? kIOPMDriverAssertionLevelOn : kIOPMDriverAssertionLevelOff);
+        }
+        if (rc == kIOReturnSuccess) awakeHeld = on;
+        else printf("TB710FU battery: sleep hold %d failed rc=%08x\n", on, rc);
+    }
     void publish() {
         Tb710fuBatterySnapshot s = {};
         tb710fu_battmgr_snapshot(&bm, &s);
+        holdAwake(bm.charge_limit && s.charging && !bm.charge_hold);
+        setProperty("Tb710fuChargeLimit", bm.charge_limit, 32);
+        setProperty("Tb710fuChargeHeld", s.charge_held ? kOSBooleanTrue : kOSBooleanFalse);
+        setProperty("Tb710fuChargeCurrentLimitUa", static_cast<uint32_t>(s.ctrl_limit_ua), 32);
+        setProperty("Tb710fuChargeCurrentMaxUa", static_cast<uint32_t>(bm.charge_max_ua), 32);
+        setProperty("Tb710fuChargeWrites", bm.charge_sets, 32);
+        setProperty("Tb710fuChargeWriteResult", static_cast<uint32_t>(bm.charge_result), 32);
+        if (s.charge_held != chargeHeldLogged) {
+            chargeHeldLogged = s.charge_held;
+            printf("TB710FU battery: charging %s at %d%% (limit %u%%, %d mA)\n",
+                   s.charge_held ? "held" : "released", s.percent, bm.charge_limit, s.current_ma);
+        }
         if (IOSimpleLock *lock = __atomic_load_n(&gPowerSampleLock, __ATOMIC_ACQUIRE)) {
             const PowerSample sample = {s, bm.valid, bm.cycles_done, mach_absolute_time()};
             IOSimpleLockLock(lock);
@@ -345,8 +382,8 @@ class Tb710fuBattery : public IOPMPowerSource {
                 self->ucsiPending = 0;
                 self->ucsi = {};
                 self->reportUcsi();
-                tb710fu_battmgr_init(&self->bm);
-                self->bm.sdp_limit_ua = self->sdpLimit;
+                tb710fu_battmgr_reset(&self->bm);
+                self->holdAwake(false);
                 self->wasUp = false;
             }
             const bool before = self->wasUp;
@@ -370,8 +407,8 @@ class Tb710fuBattery : public IOPMPowerSource {
             }
             if (!up && before) {
                 self->request->cancelTimeout();
-                tb710fu_battmgr_init(&self->bm);
-                self->bm.sdp_limit_ua = self->sdpLimit;
+                tb710fu_battmgr_reset(&self->bm);
+                self->holdAwake(false);
                 printf("TB710FU battery: channel down\n");
             }
         }
@@ -433,12 +470,51 @@ class Tb710fuBattery : public IOPMPowerSource {
         sender->setTimeoutMS(kRefreshMs);
     }
 
+    static IOReturn setLimitGated(OSObject *owner, void *value, void *, void *, void *) {
+        Tb710fuBattery *self = OSDynamicCast(Tb710fuBattery, owner);
+        if (!self) return kIOReturnNotAttached;
+        if (tb710fu_battmgr_set_charge_limit(&self->bm, *static_cast<const uint32_t *>(value))) return kIOReturnBadArgument;
+        tb710fu_battmgr_refresh(&self->bm, 0);  // the end of the cycle applies it
+        self->handle(BmAnswer);
+        return kIOReturnSuccess;
+    }
+    static IOReturn releaseGated(OSObject *owner, void *, void *, void *, void *) {
+        Tb710fuBattery *self = OSDynamicCast(Tb710fuBattery, owner);
+        if (!self || !self->wasUp || !self->link) return kIOReturnNotReady;
+        uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES];
+        const uint32_t n = tb710fu_battmgr_release_request(&self->bm, out);
+        if (!n) return kIOReturnNotReady;
+        return tb710fu_power_link_send(self->link, out, n) ? kIOReturnIOError : kIOReturnSuccess;
+    }
+    // The charger's firmware may keep the limit over a warm restart, and nobody there would undo it.
+    static IOReturn systemPower(void *target, void *, UInt32 type, IOService *, void *, vm_size_t) {
+        if (type != kIOMessageSystemWillPowerOff && type != kIOMessageSystemWillRestart) return kIOReturnUnsupported;
+        Tb710fuBattery *self = static_cast<Tb710fuBattery *>(target);
+        const IOReturn rc = self->loop->runAction(&Tb710fuBattery::releaseGated, self);
+        if (rc != kIOReturnNotReady) {
+            IOSleep(100);  // on its way to the DSP before the transport goes
+            printf("TB710FU battery: charge limit released for shutdown rc=%08x\n", rc);
+        }
+        return kIOReturnSuccess;
+    }
+
 public:
+    uint32_t chargeLimit() const { return __atomic_load_n(&bm.charge_limit, __ATOMIC_RELAXED); }
+    IOReturn setChargeLimit(uint32_t percent) { return loop->runAction(&Tb710fuBattery::setLimitGated, this, &percent); }
+    void watchShutdown() {
+        if (!registerPrioritySleepWakeInterest(&Tb710fuBattery::systemPower, this))
+            printf("TB710FU battery: no shutdown notice; a charge limit stays until the firmware restarts\n");
+    }
     bool startBattery() {
         tb710fu_battmgr_init(&bm);
         uint32_t ma = 0;
         if (PE_parse_boot_argn("usb-sdp-ma", &ma, sizeof ma)) bm.sdp_limit_ua = ma > 3000 ? 3000000u : ma * 1000u;
-        sdpLimit = bm.sdp_limit_ua;
+        uint32_t limit = 0;
+        if (PE_parse_boot_argn("tb710fu-charge-limit", &limit, sizeof limit) &&
+            tb710fu_battmgr_set_charge_limit(&bm, limit)) {
+            printf("TB710FU battery: tb710fu-charge-limit=%u is not 0 or %u..%u; no charge limit\n",
+                   limit, TB710FU_CHARGE_LIMIT_MIN, TB710FU_CHARGE_LIMIT_MAX);
+        }
         uint32_t enableUcsi = 1;
         PE_parse_boot_argn("tb710fu-ucsi", &enableUcsi, sizeof enableUcsi);
         ucsiEnabled = enableUcsi != 0;
@@ -474,6 +550,35 @@ OSDefineMetaClassAndStructors(Tb710fuBattery, IOPMPowerSource)
 
 // Called by Macos27Services.cpp before postModLoad (the constructor below is deferred, like the AES class).
 extern "C" void tb710fu_battery_meta_init(void) __asm__("__GLOBAL__sub_I_Tb710fuBattery.cpp");
+
+static Tb710fuBattery *gChargeBattery;  // set once, never released
+static struct sysctl_oid gChargeLimitOid;
+
+static int chargeLimitControl(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
+{
+    int value = static_cast<int>(gChargeBattery->chargeLimit());
+    const int error = sysctl_handle_int(oid, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value < 0) return EINVAL;
+    return gChargeBattery->setChargeLimit(static_cast<uint32_t>(value)) == kIOReturnSuccess ? 0 : EINVAL;
+}
+
+static void registerChargeLimit(Tb710fuBattery *battery)
+{
+    gChargeBattery = battery;
+    battery->retain();
+    battery->watchShutdown();
+    auto &oid = gChargeLimitOid;
+    oid.oid_parent = &sysctl__kern_children;
+    oid.oid_number = OID_AUTO;
+    oid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    oid.oid_name = "tb710fu_charge_limit";
+    oid.oid_handler = chargeLimitControl;
+    oid.oid_fmt = "I";
+    oid.oid_descr = "Stop charging at this percentage, 50..99 (0 = no limit); charging resumes 5 below it";
+    oid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&oid);
+}
 
 extern "C" void tb710fu_battery_report(void)
 {
@@ -535,5 +640,6 @@ extern "C" void tb710fu_battery_start(void)
         battery->release();
         return;
     }
+    registerChargeLimit(battery);
     battery->release();  // the platform's attachment keeps it
 }

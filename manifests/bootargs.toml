@@ -318,6 +318,15 @@ diagnostic = true
 description = "Diagnostic touch controller fuse/self-test override."
 
 [[bootarg]]
+name = "tb710fu-charge-limit"
+type = "u32"
+default = "0"
+driver = "Tb710fuPower"
+layer = "L1"
+diagnostic = false
+description = "Stop charging at this percentage, 50..99, resume 5 below it (0 = no limit; also kern.tb710fu_charge_limit)."
+
+[[bootarg]]
 name = "tb710fu-touch-hz"
 type = "u32"
 default = "0"

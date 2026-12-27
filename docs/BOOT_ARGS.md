@@ -95,6 +95,7 @@ tb710fu-touch=3 tb710fu-keys=1
 |---|---|---|
 | `adsp=2` | `2` | Boots SM8650 ADSP (`adsp.mbn` + `adsp_dtb.mbn` from addon) and brings up SMEM/SMP2P/IPCC/PMIC GLINK (`adsp=1` is read-only probe). |
 | `battery=1` | `1` | Publishes `IOPMPowerSource` from `qcom_battmgr` over PMIC GLINK. |
+| `tb710fu-charge-limit=80` | `0` | Stops charging at 80 % (50..99), resumes 5 below; also `kern.tb710fu_charge_limit`. |
 | `usb-sdp-ma=2000` | `2000` | Requests 2000 mA USB input current limit via battmgr. |
 
 ### Prelinked Peripheral Drivers (Opt-In)

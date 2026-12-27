@@ -33,6 +33,7 @@ static const Answer kAnswers[] = {
     {TB710FU_BATTMGR_OP_BATTERY_GET, 15, 172, 0},       /* cycles */
     {TB710FU_BATTMGR_OP_BATTERY_GET, 3, 1, 0},          /* charge type */
     {TB710FU_BATTMGR_OP_BATTERY_GET, 10, 3000000, 0},   /* charge control limit 3000 mA */
+    {TB710FU_BATTMGR_OP_BATTERY_GET, 11, 9000000, 0},   /* its maximum 9000 mA */
     {TB710FU_BATTMGR_OP_USB_GET, 0, 1, 0},              /* USB online */
     {TB710FU_BATTMGR_OP_USB_GET, 6, 6, 0},              /* USB type: PD */
     {TB710FU_BATTMGR_OP_USB_GET, 1, 9000000, 0},        /* 9 V */
@@ -374,6 +375,193 @@ static void test_zero_limit_never_writes(void)
     CHECK(bm.limit_sets == 0);
 }
 
+/* A DSP that keeps the charge current limit it is given. */
+typedef struct {
+    int capacity, online, max, fcc;
+    int holds, restores, refuse, drop, blind;  /* writes seen; answer writes with an error; or not; no capacity */
+} Dsp;
+
+static void dspCycle(Tb710fuBattmgr *bm, Dsp *d)
+{
+    tb710fu_battmgr_refresh(bm, 0);
+    for (unsigned guard = 0; guard < 200; ++guard) {
+        uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES], reply[24];
+        if (!tb710fu_battmgr_next(bm, out)) return;
+        const uint32_t opcode = get32(out + 8), property = get32(out + 16), sent = get32(out + 20);
+        if (opcode == TB710FU_BATTMGR_OP_BATTERY_SET) {
+            CHECK(property == 10);
+            CHECK(sent == 0 || sent == (uint32_t)d->max);
+            if (sent) d->restores++; else d->holds++;
+            if (d->drop) {tb710fu_battmgr_timeout(bm); continue;}
+            if (!d->refuse) d->fcc = (int)sent;
+            frame(reply, opcode, 10, sent, d->refuse ? 5 : 0);
+            CHECK(tb710fu_battmgr_receive(bm, reply, 24) == BmAnswer);
+            continue;
+        }
+        uint32_t value = 0, result = 0;
+        for (unsigned i = 0; i < sizeof kAnswers / sizeof kAnswers[0]; ++i)
+            if (kAnswers[i].opcode == opcode && kAnswers[i].property == property) value = kAnswers[i].value;
+        if (opcode == TB710FU_BATTMGR_OP_BATTERY_GET) {
+            if (property == 4) {value = (uint32_t)d->capacity; result = d->blind ? 1 : 0;}
+            if (property == 9) value = d->online && d->fcc ? (uint32_t)-1500000 : 0;
+            if (property == 10) value = (uint32_t)d->fcc;
+            if (property == 11) value = (uint32_t)d->max;
+        } else if (property == 0) {
+            value = (uint32_t)d->online;
+        }
+        frame(reply, opcode, property, value, result);
+        tb710fu_battmgr_receive(bm, reply, 24);
+    }
+    CHECK(0 && "requests never end");
+}
+
+static Tb710fuBatterySnapshot shot(const Tb710fuBattmgr *bm)
+{
+    Tb710fuBatterySnapshot s;
+    memset(&s, 0, sizeof s);
+    tb710fu_battmgr_snapshot(bm, &s);
+    return s;
+}
+
+static void test_charge_limit_band(void)
+{
+    Tb710fuBattmgr bm;
+    Dsp d = {.capacity = 7900, .online = 1, .max = 9000000, .fcc = 9000000};
+    tb710fu_battmgr_init(&bm);
+    CHECK(tb710fu_battmgr_set_charge_limit(&bm, 49) == -1);
+    CHECK(tb710fu_battmgr_set_charge_limit(&bm, 100) == -1);
+    CHECK(bm.charge_limit == 0);
+    CHECK(tb710fu_battmgr_set_charge_limit(&bm, 80) == 0);
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 0 && d.restores == 0 && shot(&bm).charging);
+    d.capacity = 8000;
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 1 && d.fcc == 0);
+    CHECK(shot(&bm).charge_held && !shot(&bm).charging && !shot(&bm).fully_charged && shot(&bm).external);
+    d.capacity = 7501;  /* inside the band: stays held, and nothing is written again */
+    dspCycle(&bm, &d);
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 1 && d.restores == 0 && d.fcc == 0);
+    d.capacity = 7500;
+    dspCycle(&bm, &d);
+    CHECK(d.restores == 1 && d.fcc == 9000000 && !shot(&bm).charge_held && shot(&bm).charging);
+    d.capacity = 7999;  /* on the way up the band does not hold */
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 1 && d.restores == 1);
+    d.capacity = 8000;
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 2 && d.fcc == 0);
+    d.online = 0;  /* unplugged: the next charger must find the battery free */
+    dspCycle(&bm, &d);
+    CHECK(d.restores == 2 && d.fcc == 9000000 && !shot(&bm).charge_held);
+    d.online = 1;
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 3);
+    CHECK(tb710fu_battmgr_set_charge_limit(&bm, 0) == 0);  /* turned off while held */
+    dspCycle(&bm, &d);
+    CHECK(d.restores == 3 && d.fcc == 9000000);
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 3 && d.restores == 3);
+}
+
+static void test_charge_limit_off_never_writes(void)
+{
+    Tb710fuBattmgr bm;
+    Dsp d = {.capacity = 9900, .online = 1, .max = 9000000, .fcc = 0};  /* not ours to change */
+    uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES];
+    tb710fu_battmgr_init(&bm);
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 0 && d.restores == 0);
+    CHECK(tb710fu_battmgr_release_request(&bm, out) == 0);
+}
+
+static void test_charge_limit_needs_a_way_back(void)
+{
+    Tb710fuBattmgr bm;
+    Dsp d = {.capacity = 9000, .online = 1, .max = 0, .fcc = 9000000};
+    tb710fu_battmgr_init(&bm);
+    tb710fu_battmgr_set_charge_limit(&bm, 80);
+    dspCycle(&bm, &d);
+    CHECK(d.holds == 0 && d.restores == 0);
+}
+
+static void test_charge_limit_failures(void)
+{
+    Tb710fuBattmgr bm;
+    Dsp d = {.capacity = 8500, .online = 1, .max = 9000000, .fcc = 9000000, .refuse = 1};
+    tb710fu_battmgr_init(&bm);
+    tb710fu_battmgr_set_charge_limit(&bm, 80);
+    for (int i = 0; i < 10; ++i) dspCycle(&bm, &d);
+    CHECK(d.holds == 3 && !shot(&bm).charge_held);  /* refused: not repeated for ever, not claimed */
+    d.capacity = 7000;
+    for (int i = 0; i < 5; ++i) dspCycle(&bm, &d);
+    CHECK(d.restores >= 5);  /* a release is */
+    d.refuse = 0;
+    dspCycle(&bm, &d);
+    const int restores = d.restores;
+    dspCycle(&bm, &d);
+    CHECK(d.restores == restores && !bm.charge_dirty);
+
+    /* the hold is applied but its answer is lost: still undone later */
+    d.capacity = 8500; d.drop = 1;
+    dspCycle(&bm, &d);
+    CHECK(bm.charge_dirty && !shot(&bm).charge_held);
+    d.drop = 0; d.fcc = 0;
+    tb710fu_battmgr_set_charge_limit(&bm, 0);
+    dspCycle(&bm, &d);
+    CHECK(d.fcc == 9000000 && !bm.charge_dirty);
+}
+
+static void test_charge_limit_channel_loss_and_shutdown(void)
+{
+    Tb710fuBattmgr bm;
+    uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES];
+    Dsp d = {.capacity = 8000, .online = 1, .max = 9000000, .fcc = 9000000};
+    tb710fu_battmgr_init(&bm);
+    bm.sdp_limit_ua = 900000;
+    tb710fu_battmgr_set_charge_limit(&bm, 80);
+    dspCycle(&bm, &d);
+    CHECK(d.fcc == 0);
+    /* the DSP restarts with its own value; in the band the hold comes back */
+    tb710fu_battmgr_reset(&bm);
+    CHECK(bm.charge_limit == 80 && bm.sdp_limit_ua == 900000 && bm.charge_dirty && !bm.valid);
+    d.fcc = 9000000; d.capacity = 7800;
+    dspCycle(&bm, &d);
+    CHECK(d.fcc == 0 && d.holds == 2);
+    /* the DSP kept the hold and the charger went away meanwhile */
+    tb710fu_battmgr_reset(&bm);
+    d.online = 0;
+    dspCycle(&bm, &d);
+    CHECK(d.fcc == 9000000);
+    d.online = 1; d.capacity = 8000;
+    dspCycle(&bm, &d);
+    CHECK(d.fcc == 0);
+    /* readings missing: a few cycles are ignored, then the hold ends */
+    d.blind = 1;
+    for (int i = 0; i < 3; ++i) dspCycle(&bm, &d);
+    CHECK(d.fcc == 0);
+    dspCycle(&bm, &d);
+    CHECK(d.fcc == 9000000);
+    d.blind = 0;
+    dspCycle(&bm, &d);
+    CHECK(d.fcc == 0);
+    CHECK(tb710fu_battmgr_release_request(&bm, out) == TB710FU_BATTMGR_REQUEST_BYTES);
+    CHECK(get32(out + 8) == TB710FU_BATTMGR_OP_BATTERY_SET && get32(out + 16) == 10 && get32(out + 20) == 9000000);
+}
+
+static void test_charge_limit_firmware_takes_it_back(void)
+{
+    Tb710fuBattmgr bm;
+    Dsp d = {.capacity = 9000, .online = 1, .max = 9000000, .fcc = 9000000};
+    tb710fu_battmgr_init(&bm);
+    tb710fu_battmgr_set_charge_limit(&bm, 80);
+    for (int i = 0; i < 8; ++i) {
+        dspCycle(&bm, &d);
+        d.fcc = 9000000;
+    }
+    CHECK(d.holds == 3);
+}
+
 int main(void)
 {
     printf("TB710FU battery codec host test\n");
@@ -387,6 +575,12 @@ int main(void)
     test_ignores_foreign_and_malformed();
     test_input_limit_policy();
     test_zero_limit_never_writes();
+    test_charge_limit_band();
+    test_charge_limit_off_never_writes();
+    test_charge_limit_needs_a_way_back();
+    test_charge_limit_failures();
+    test_charge_limit_channel_loss_and_shutdown();
+    test_charge_limit_firmware_takes_it_back();
     if (failures) {
         printf("result: %d check(s) failed\n", failures);
         return 1;

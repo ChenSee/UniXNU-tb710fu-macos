@@ -23,6 +23,17 @@ TB710FU has no direct AP-side fuel-gauge or charger ADC node; battery and USB-C 
 - **Notifications**: `0x30`/`0x32`/`0x34` (property family), `0x80` (status), `0x81` (slow info refresh), `0x83` (charging state). Occasional `-110` (`ETIMEDOUT`) responses skip a single field without dropping the last valid charger state.
 - **UCSI**: Enabled alongside `battery=1` (disable with `tb710fu-ucsi=0`) for connector change refreshes and USB-C PD status (`ioreg -r -c Tb710fuBattery -w0`, CDC `power` command).
 
+### Charge limit
+
+`sudo sysctl kern.tb710fu_charge_limit=80` stops charging at 80 % and lets it resume at 75 %; `0` turns it off (the default). The accepted range is 50 to 99. The boot argument `tb710fu-charge-limit=80` sets the same thing from boot; the sysctl does not survive a restart.
+
+- While held, the tablet runs from the charger and the battery's charge current limit (battery property 10, set opcode `0x31`) is 0. Letting go writes the firmware's own maximum (property 11), which is also what Lenovo's driver uses.
+- The hold ends when the charger is unplugged, when the limit is turned off, after four refreshes without a usable reading, and before a restart or power off. Nothing is written unless a limit was asked for, and never without a known maximum.
+- While the battery charges towards the limit the system does not sleep (the display still turns off): asleep, nothing would stop the charging at the limit.
+- `ioreg -r -c Tb710fuBattery -w0 | grep Charge` shows `Tb710fuChargeHeld`, the firmware's current limit and maximum, the number of accepted writes and the last result.
+- Sources: Lenovo's kernel for this family (`Lenovo-SM8650-Development/kernel_lenovo_sm8650`, `qti_battery_charger.c`) for the opcode, properties and default; `chenyuhao0628/legion-y700-gen4-macos` (BSD-2-Clause-Patent) for holding with 0 while powered.
+- **Not yet run on the tablet**: only the host test covers it.
+
 ## 3. Package Layout & ADSP Addresses (`package/Tb710fuAdsp/`, `package/Tb710fuPower/`)
 
 - **`package/Tb710fuPower/`**: `Tb710fuBattmgr.c` (codec), `Tb710fuPowerLink.h` (transport contract), `Tb710fuBattery.cpp` (`IOPMPowerSource` + PMIC-GLINK `AppleSMC`).
@@ -33,7 +44,7 @@ TB710FU has no direct AP-side fuel-gauge or charger ADC node; battery and USB-C 
 ## 4. Boot Arguments & Verification
 
 - `adsp=1` (read-only survey) / `adsp=2` (start ADSP + GLINK, required for battery/audio/sensors).
-- `battery=1` (enable `IOPMPowerSource` + UCSI), `tb710fu-ucsi=0` (disable UCSI), `adsp-fw=DIR` (override firmware path), `usb-sdp-ma=N` (`0..3000` mA SDP limit, default `0`).
+- `battery=1` (enable `IOPMPowerSource` + UCSI), `tb710fu-ucsi=0` (disable UCSI), `adsp-fw=DIR` (override firmware path), `usb-sdp-ma=N` (`0..3000` mA SDP limit, default `0`), `tb710fu-charge-limit=N` (`50..99` percent, default `0`, off).
 - **Host test**:
   ```sh
   python3 scripts/check-tb710fu-power-host.py

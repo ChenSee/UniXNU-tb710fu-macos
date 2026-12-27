@@ -32,7 +32,9 @@ static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmUsbMax] = {TB710FU_BATTMGR_OP_USB_GET, 4, 0},
     [BmChargeType] = {TB710FU_BATTMGR_OP_BATTERY_GET, 3, 0},
     [BmCtrlLimit] = {TB710FU_BATTMGR_OP_BATTERY_GET, 10, 0},
+    [BmCtrlMax] = {TB710FU_BATTMGR_OP_BATTERY_GET, 11, 1},
 };
+_Static_assert(BmFields <= 32, "one bit per field in valid");
 #define NO_CYCLE 0xff
 
 static void put32(uint8_t *p, uint32_t v) {p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);}
@@ -51,6 +53,38 @@ void tb710fu_battmgr_init(Tb710fuBattmgr *b)
     b->last_timeout = -1;
     b->sdp_limit_ua = 0;  /* leave the firmware's input limit alone unless a boot argument asks for more */
     b->limit_port = -1;
+}
+
+void tb710fu_battmgr_reset(Tb710fuBattmgr *b)
+{
+    const uint32_t sdp = b->sdp_limit_ua, limit = b->charge_limit;
+    const int32_t max = b->charge_max_ua;
+    const uint8_t hold = b->charge_hold, dirty = b->charge_dirty;
+    tb710fu_battmgr_init(b);
+    b->sdp_limit_ua = sdp;
+    b->charge_limit = limit;
+    b->charge_max_ua = max;
+    b->charge_hold = hold;    /* the band between resuming and the limit remembers which way it was going */
+    b->charge_dirty = dirty;  /* what the firmware kept is unknown: write the wanted state again */
+}
+
+int tb710fu_battmgr_set_charge_limit(Tb710fuBattmgr *b, uint32_t percent)
+{
+    if (percent && (percent < TB710FU_CHARGE_LIMIT_MIN || percent > TB710FU_CHARGE_LIMIT_MAX)) return -1;
+    b->charge_limit = percent;
+    b->charge_hold = 0;  /* decided afresh */
+    b->charge_tries = 0;
+    return 0;
+}
+
+static uint32_t charge_request(const Tb710fuBattmgr *b, uint8_t what, uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES]);
+
+uint32_t tb710fu_battmgr_release_request(Tb710fuBattmgr *b, uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES])
+{
+    if (!b->charge_dirty || b->charge_max_ua < TB710FU_CHARGE_MIN_UA) return 0;
+    b->charge_limit = 0;
+    b->charge_hold = b->charge_due = 0;
+    return charge_request(b, BmChargeRestore, out);
 }
 
 uint32_t tb710fu_battmgr_enable_request(uint8_t out[TB710FU_BATTMGR_ENABLE_BYTES])
@@ -82,15 +116,24 @@ void tb710fu_battmgr_refresh(Tb710fuBattmgr *b, int slow)
         if (slow || !b->refresh_wanted) b->refresh_wanted = 1 + (slow != 0);
         return;
     }
-    b->slow_due = slow || !(b->valid & (1u << BmFull));
+    b->slow_due = slow || !(b->valid & (1u << BmFull)) || (b->charge_limit && !(b->valid & (1u << BmCtrlMax)));
     b->cursor = 0;
     b->in_flight = 0;
     skip_to_wanted(b);
 }
 
+static uint32_t charge_request(const Tb710fuBattmgr *b, uint8_t what, uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES])
+{
+    header(out, TB710FU_BATTMGR_OP_BATTERY_SET);
+    put32(out + 12, 0);
+    put32(out + 16, 10);  /* charge control limit */
+    put32(out + 20, what == BmChargeHold ? 0u : (uint32_t)b->charge_max_ua);
+    return TB710FU_BATTMGR_REQUEST_BYTES;
+}
+
 uint32_t tb710fu_battmgr_next(Tb710fuBattmgr *b, uint8_t out[TB710FU_BATTMGR_REQUEST_BYTES])
 {
-    if (b->in_flight || b->limit_in_flight) return 0;
+    if (b->in_flight || b->limit_in_flight || b->charge_in_flight) return 0;
     if (b->limit_due) {
         header(out, TB710FU_BATTMGR_OP_USB_SET);
         put32(out + 12, 0);
@@ -100,6 +143,13 @@ uint32_t tb710fu_battmgr_next(Tb710fuBattmgr *b, uint8_t out[TB710FU_BATTMGR_REQ
         b->limit_due = 0;
         b->limit_tries++;
         return TB710FU_BATTMGR_REQUEST_BYTES;
+    }
+    if (b->charge_due) {
+        b->charge_in_flight = b->charge_due;
+        b->charge_due = 0;
+        b->charge_applied = BmChargeUnset;
+        if (b->charge_in_flight == BmChargeHold) {b->charge_dirty = 1; b->charge_tries++;}  /* answered or not */
+        return charge_request(b, b->charge_in_flight, out);
     }
     if (b->cursor == NO_CYCLE || b->cursor >= BmFields) return 0;
     header(out, kFields[b->cursor].opcode);
@@ -133,6 +183,37 @@ static void check_limit(Tb710fuBattmgr *b)
     b->limit_due = want;
 }
 
+/* After a cycle: hold the battery at the limit, let it charge again below the band, without a charger or without a
+ * limit. A few cycles without the readings change nothing (single answers do go missing); then the hold ends, so a
+ * driver that cannot see the battery never keeps it from charging. */
+static void check_charge(Tb710fuBattmgr *b)
+{
+    if (!b->charge_limit && !b->charge_dirty) return;  /* never asked for: never write */
+    const uint32_t need = 1u << BmUsbOnline | 1u << BmCapacity;
+    if ((b->valid >> BmCtrlMax) & 1 && b->value[BmCtrlMax] >= TB710FU_CHARGE_MIN_UA) b->charge_max_ua = b->value[BmCtrlMax];
+    if (!b->charge_limit) {
+        b->charge_hold = 0;
+    } else if ((b->valid & need) != need) {
+        if (b->charge_blind < 3) {b->charge_blind++; return;}
+        b->charge_hold = 0;
+    } else {
+        const int32_t capacity = b->value[BmCapacity];
+        b->charge_blind = 0;
+        if (!b->value[BmUsbOnline]) {b->charge_hold = 0; b->charge_tries = 0;}
+        else if (capacity >= (int32_t)(b->charge_limit * 100u)) b->charge_hold = 1;
+        else if (capacity <= (int32_t)((b->charge_limit - TB710FU_CHARGE_RESUME_BELOW) * 100u)) b->charge_hold = 0;
+    }
+    if (b->charge_max_ua < TB710FU_CHARGE_MIN_UA) return;  /* no value to go back to: do not start */
+    const int reading = (b->valid >> BmCtrlLimit) & 1 ? b->value[BmCtrlLimit] : -1;
+    if (b->charge_hold) {
+        /* A reading above zero after an accepted hold: the firmware took its own value back (or does not report
+         * ours); at most three writes per plug either way. */
+        if ((b->charge_applied != BmChargeHold || reading > 0) && b->charge_tries < 3) b->charge_due = BmChargeHold;
+    } else if (b->charge_dirty) {
+        b->charge_due = BmChargeRestore;  /* every cycle until the firmware accepts it */
+    }
+}
+
 /* Ends the cycle when the cursor ran past the last field; starts the remembered one. Returns 1 when a cycle ended. */
 static int finish(Tb710fuBattmgr *b)
 {
@@ -140,6 +221,7 @@ static int finish(Tb710fuBattmgr *b)
     b->cursor = NO_CYCLE;
     b->cycles_done++;
     check_limit(b);
+    check_charge(b);
     if (b->refresh_wanted) {
         const int slow = b->refresh_wanted == 2;
         b->refresh_wanted = 0;
@@ -151,6 +233,7 @@ static int finish(Tb710fuBattmgr *b)
 void tb710fu_battmgr_timeout(Tb710fuBattmgr *b)
 {
     if (b->limit_in_flight) {b->limit_in_flight = 0; b->limit_result = -60; b->timeouts++; return;}
+    if (b->charge_in_flight) {b->charge_in_flight = 0; b->charge_result = -60; b->timeouts++; return;}  /* the next cycle tries again */
     if (b->cursor == NO_CYCLE || !b->in_flight) return;
     b->timeouts++;
     b->last_timeout = b->cursor;
@@ -184,6 +267,18 @@ int tb710fu_battmgr_receive(Tb710fuBattmgr *b, const uint8_t *data, uint32_t len
         tb710fu_battmgr_refresh(b, 0);  /* read the limit back */
         return BmAnswer;
     }
+    if (opcode == TB710FU_BATTMGR_OP_BATTERY_SET) {
+        if (!b->charge_in_flight || length < 24 || le32(data + 12) != 10) {b->ignored++; return BmIgnored;}
+        b->charge_result = (int32_t)le32(data + 20);
+        if (!b->charge_result) {
+            b->charge_applied = b->charge_in_flight;
+            b->charge_sets++;
+            if (b->charge_applied == BmChargeRestore) {b->charge_dirty = 0; b->charge_tries = 0;}
+        }
+        b->charge_in_flight = 0;
+        tb710fu_battmgr_refresh(b, 0);  /* read the battery's state back */
+        return BmAnswer;
+    }
     if (b->cursor == NO_CYCLE || b->cursor >= BmFields || !b->in_flight || length < 24) {b->ignored++; return BmIgnored;}
     const uint32_t property = le32(data + 12), value = le32(data + 16), result = le32(data + 20);
     if (opcode != kFields[b->cursor].opcode || property != kFields[b->cursor].property) {b->ignored++; return BmIgnored;}
@@ -213,8 +308,10 @@ void tb710fu_battmgr_snapshot(const Tb710fuBattmgr *b, Tb710fuBatterySnapshot *s
     s->percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
     s->charge_known = HAS(BmCapacity);
     s->input_suspended = -1;
+    s->charge_held = s->external && b->charge_hold && b->charge_applied == BmChargeHold;
     s->charging = s->external && status == 1 && (!HAS(BmCurrent) || V(BmCurrent) <= 0);
-    s->fully_charged = s->external && (status == 4 || s->percent == 100);
+    if (s->charge_held && HAS(BmCurrent) && V(BmCurrent) > -100000) s->charging = 0;  /* under 100 mA: held, whatever the status says */
+    s->fully_charged = s->external && ((status == 4 && !s->charge_held) || s->percent == 100);
     s->critical = s->present && s->external_known && !s->external && s->percent <= 2;
     s->voltage_mv = HAS(BmVoltage) ? V(BmVoltage) / 1000 : 0;
     s->current_ma = HAS(BmCurrent) ? -(V(BmCurrent) / 1000) : 0;
