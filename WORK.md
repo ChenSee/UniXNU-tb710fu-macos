@@ -288,6 +288,11 @@ macOS 작업은 시작하기 전에 이 파일부터 읽는다. 결정이나 상
   - 안드로이드 KSU 모듈 `tb710fu_switch_to_macos`(Reboot to macOS): HAL setActiveBootSlot(1) 뒤 재부팅. 재시도는 HAL 기본 7회(v1). v2(`tools/locked/ksu-switch-to-macos/`)는 GPT 재시도를 1로 고친 뒤 재부팅한다.
   - **6.3 GiB 시도 실패 (12-25)**: sheng 방식(`dram-base`·`dram-size` = 0x80000000, 창 6 GiB 유지, 커널의 창 밖 메모리 채택, kept에 DBI_Dump 0xA6100000+15 MiB·오디오 0xD0000000+64 KiB)으로 쓴 `slot-b-6g-low-gpu-auto`는 마젠타 띠 뒤 멈췄다. UFS 로그가 시작되기 전이라 로그 없음. 유력: 하위 뱅크 "free" 페이지 probe가 보안 영역을 건드려 비동기로 멈춤(probe가 동기 abort를 못 받음). 또 `is_dram_addr`가 gDramBase/gDramSize만 보므로 이 설정에서는 창(6 GiB)이 DRAM이 아니게 되어 WCOMB/IO 매핑 속성이 바뀐다(verify_adt도 dram-size 2 GiB를 거부). 6 GiB(`slot-b-6g-gpu-auto`)로 되돌렸다. 더 하려면 커널에 하위 뱅크 run별 진단이 필요하고 얻는 건 약 0.4 GiB.
 
+- **12-27 충전 제한과 USB-C 화면 출력 (`locked-bl-pl367`, 실기 미확인)**
+  - 충전 제한: BATTMGR 0x31 속성 10. 호스트 시험이 결함을 하나 찾았다: 펌웨어가 해제를 거부하면 읽기 주기가 끝날 때마다 바로 다시 보내서 끝나지 않았다. 거부되면 다음 정기 주기에 다시 보내도록 고쳤다.
+  - 화면 출력: 외부 화면은 패널과 같은 `IOMobileFramebufferLegacy` 하위 클래스이고 vtable은 따로 만든다. 빌드 스크립트가 두 클래스의 슬롯을 같은 방법으로 검사한다. 인터럽트 대신 INTF_0의 줄 번호를 읽어 vsync 시각을 맞춘다.
+  - 시작 순서: 패널 화면이 등록된 뒤 DP 작업 스레드가 외부 화면을 "연결 안 됨" 상태로 등록하고, 링크가 되면 연결을 알린다.
+
 ## 6. 아직 모르는 것
 
 - 96 MiB vendor_boot를 잠긴 ABL이 로드하는지 (언락 기기에서는 된다)

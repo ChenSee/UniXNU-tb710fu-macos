@@ -18,7 +18,9 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 - 원본과 다르게 둔 것: 0019(슬롯 b를 0x7F로 표시)는 뺐다. 두 손가락 끌기, 밝기 하한, 오디오 마운트 로그는 우리 것을 유지했다. 우리 0023의 X4 마스크는 원본 0039·0048·0050으로 바꿨다. `uefi-lzma.yml`과 `tools/ci_firmware.py`는 지웠다(원본이 unixnu-tb710uefi로 옮김. `locked-bl` 기록에 있음).
 - 첫 이미지는 지금의 6 GiB 메모리 창으로 만든다. 7.14 GiB는 그다음에 따로 시험한다(ADT의 `owned_memory_outside_reserved`, 커널 0044, 펌웨어 unixnu-tb710uefi@d4a545c의 메모리 표).
 - Y700 Gen 4 포트(chenyuhao0628/legion-y700-gen4-macos, BSD-2-Clause-Patent)에서 가져온 것: USB 호스트 중 잠자기 막기(함정 64), PD 충전기를 USB 기기로 보지 않기(69), ADT `no-effaceable-storage=1`(79. 설치용 ADT에는 따로 넣어야 함), 화면 키보드의 가상 하드웨어 입력(아래).
-- Y700에서 다음에 가져올 후보: ① 배터리 충전 제한 80 %(BATTMGR 0x31 속성 10에 0 또는 원래 값을 쓴다. 우리 `Tb710fuBattmgr`은 이 속성을 읽기만 한다. 원래 값은 우리 기기에서 읽어야 하고 13 A를 그대로 쓰면 안 된다) ② UFS 완료 처리 전용 스레드(우선순위 93, `UfsDeliverPool.h`) ③ USB-C 확장 화면(우리 것은 복제 전용). GPU IFPC는 충돌 사례(72) 때문에 넣지 않는다.
+- Y700에서 다음에 가져올 후보: UFS 완료 처리 전용 스레드(우선순위 93, `UfsDeliverPool.h`). GPU IFPC는 충돌 사례(72) 때문에 넣지 않는다.
+- **충전 제한** (`Tb710fuBattmgr`, 실기 미확인): 부팅 인자 `tb710fu-charge-limit=80` 또는 `sudo sysctl kern.tb710fu_charge_limit=80`(재시동하면 사라짐). 0 또는 50–99. 한도에서 충전 전류를 0으로 두고, 5 % 아래로 내려가거나 충전기를 빼거나 끄면 펌웨어의 최대값(속성 11)으로 되돌린다. 기본은 끔.
+- **USB-C 화면 출력** (`Tb710fuDp.cpp`, `GopExternalDisplay.cpp`, 실기 미확인): 부팅 인자 `tb710fu-dp`, 기본 0(끔), 1은 링크 연결과 색 막대, 2는 두 번째 바탕화면. 이전의 복제 코드(`Tb710fuDpPhy.h`, `Tb710fuDpScanout.h`)는 화면이 나올 수 없는 상태라 지웠다. UniXNU-caihong의 PadDp를 옮기고 레노버 SM8650 커널과 대조했다. 8비트 SDR, 최대 3840×2160이고 소리는 없다. 시험 순서: `1`로 색 막대 확인 → `2`. 상태는 `sysctl kern.tb710fu_dp_status`로 본다. 모니터 표면은 화면 SMMU 슬롯 8–11을 쓴다(`patches/ufs/0017`: 8 → 12칸).
 - `slot-b-6g-dim`: 밝기가 끝없이 내려가던 문제를 고친 이미지. `VERIFY PASS`, 아직 쓰지 않음. 먼저 개인 백업을 한다.
 
 지금 슬롯 b는 1회용으로 부팅했으므로, **macOS를 재시동하면 안드로이드로 간다.** 돌아오려면 안드로이드에서 KernelSU 앱 → 모듈 "Reboot to macOS"(v2)를 누른다.
@@ -98,7 +100,7 @@ JXA 함정: NSInteger는 문자열로 온다(`Number()` 필요). 구조체를 �
 5. **사진 앱을 열면 커널 패닉**(1회, 화면 글자와 로그 없이 재부팅). 다른 원인 불명 재부팅도 1회. 패닉 문구를 화면에 그리는 `probe_bands.py --panic-text`는 `probe_klog.py`와 같은 빈 공간(ENTRY+0x200..0xB70)을 써서 함께 못 넣는다. 자리를 옮기거나 패닉 때 로그를 저장하게 해야 한다.
 6. **로그인 화면에서 audiomxd가 쉬지 않고 재접속**해 CPU를 쓴다. 로그인하면 멈춘다.
 7. **GPU 진단 패치 0054 빌드**(`macos-gpu-addon.yml`): Intel 러너가 끊겨 실패했다(코드 오류 아님). 다시 돌리면 된다.
-8. USB-C 화면 출력(`Tb710fuDp*.h`): 복제 전용, 실기 미검증. 콘솔 프레임버퍼를 읽으므로 멈춘 화면이 나올 수 있다(추정).
+8. USB-C 화면 출력과 충전 제한을 실기에서 시험한다(위 `locked-bl-pl367` 절). 모니터와 DP 지원 USB-C 케이블이 필요하다.
 9. 저장 공간 확장: `unixnu`(100 GiB)는 userdata(114.7 GiB) 바로 뒤에 있다. userdata 끝을 잘라 두 번째 파티션으로 만들고 드라이버가 추가 디스크로 보여 주는 방법이면 macOS를 유지할 수 있다(미착수).
 10. 화면 자동 회전(OPDTouchControl), 마이크 녹음, 동영상 디코드, Bluetooth 기기 연결 확인.
 
