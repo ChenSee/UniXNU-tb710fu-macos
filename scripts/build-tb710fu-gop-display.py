@@ -31,6 +31,7 @@ import tempfile
 
 FIXTURE = 'legacy-display-26C5035r.json'
 DISPLAY_SOURCE = 'NativeLegacyDisplay.cpp'
+EXTERNAL_SOURCE = 'GopExternalDisplay.cpp'
 
 # Four macOS-gated family slots (setNotifyTagMaskGated 318, supportedFrameInfo 320,
 # factoryPortal 361, executeFactoryConfigurations 362) are rebound by XnuPrelink to a
@@ -2803,6 +2804,61 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
     return text
 
 
+def audit_vtable(obj, abi, class_name):
+    """Owned slots, guards and IOService slots of the class compiled in obj."""
+    # Audit the compiled vtable slot by slot before the bootstrap is compiled: the
+    # owned set and the IOService slot indices come from what clang actually emitted.
+    data = obj.read_bytes()
+    sections, symbols = object_layout(data)
+    count = len(abi['slots'])
+    entries = object_vtable(data, sections, symbols, f'__ZTV{len(class_name)}{class_name}', count)
+    if any(entry is None for entry in entries):
+        raise SystemExit(f'{class_name}: owned vtable is not an exact authenticated-pointer array of 483 entries')
+    diversities = [int(diversity, 16) for _, diversity in abi['slots']]
+    owned, guards, ioservice, failures = [], [], {}, []
+    ioservice_diversity = {}
+    owned_labels = {abi['names'][name][0] if name in abi['names'] else name for name in abi['methods']}
+    for index, (symbol, discriminator) in enumerate(entries):
+        label = demangled_label(symbol, class_name)
+        if index < abi['base_slots']:
+            if label in IOSERVICE_SLOTS:
+                # pl43 owned these six IOService slots without checking them. The
+                # runtime re-signs their entries with tb710fu_gop_slot_diversity[index]
+                # because every call site builds its PAC modifier from that slot
+                # address and that 16-bit discriminator; if clang emitted anything
+                # else for the override, the very first virtual call through
+                # IOService (start/registerService/retain path) traps on the tablet.
+                if label in ioservice:
+                    raise SystemExit(f'IOService::{label} appears at slots '
+                                     f'{ioservice[label]} and {index}')
+                if not diversities[index]:
+                    raise SystemExit(f'IOService::{label} slot {index}: fixture has no diversity')
+                if discriminator != diversities[index]:
+                    failures.append(
+                        f'IOService::{label} slot {index}: compiled diversity '
+                        f'{discriminator:#x} != fixture {diversities[index]:#x}')
+                ioservice[label] = index
+                ioservice_diversity[label] = diversities[index]
+            continue
+        if discriminator != diversities[index] and index not in REBOUND_SLOTS:
+            failures.append(f'slot {index}: diversity {discriminator:#x} != {diversities[index]:#x}')
+        if label is not None and label in owned_labels:
+            owned.append(index)
+        else:
+            guards.append(index)
+    if failures:
+        raise SystemExit(f'{class_name}:\n' + '\n'.join(failures[:8]))
+    expected_owned = set(abi['methods'].values())
+    if set(owned) != expected_owned:
+        raise SystemExit(f'{class_name}: owned slots {sorted(owned)} differ from the classified methods {sorted(expected_owned)}')
+    if len(set(owned) | set(guards)) != count - abi['base_slots']:
+        raise SystemExit(f'{class_name}: legacy slot coverage is not exact')
+    for name in IOSERVICE_SLOTS:
+        if name not in ioservice:
+            raise SystemExit(f'IOService::{name} slot was not located in the owned vtable')
+    return sorted(owned), guards, ioservice, ioservice_diversity
+
+
 def main():
     device = Path(os.environ['UNIXNU_DEVICE']).resolve()
     tree = Path.cwd().resolve()
@@ -2846,12 +2902,12 @@ def main():
     gen_display = output / DISPLAY_SOURCE
     gen_display.write_text(transform_display(gop_dir / DISPLAY_SOURCE))
 
-    includes = [output, gop_dir, device / 'package', tree / '.cache/xnu-work/osfmk',
+    includes = [output, gop_dir, device / 'package', device / 'package/Tb710fuOtg', tree / '.cache/xnu-work/osfmk',
                 tree / '.cache/xnu-work/libkern']
     objects = []
-    for path, extra_flags in ((gen_display, ['-DNATIVE_LEGACY_MACOS=1']),):
+    for path in (gen_display, device / 'package' / EXTERNAL_SOURCE):
         obj = output / (path.stem + '.o')
-        command = adapter.compile_command(cpp_record, path, obj, includes, extra_flags)
+        command = adapter.compile_command(cpp_record, path, obj, includes, ['-DNATIVE_LEGACY_MACOS=1'])
         command = ['--target=arm64e-apple-ios27.0' if v.startswith('--target=') else v for v in command]
         result = subprocess.run(command, cwd=cpp_record['directory'], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -2859,69 +2915,23 @@ def main():
         if result.returncode:
             raise SystemExit(f'{path.name}:\n{result.stdout[-8000:]}')
         target.check_object(obj.read_bytes(), path.name)
-        if path.name == DISPLAY_SOURCE:
-            init = '__GLOBAL__sub_I_' + path.name
-            late = obj.with_suffix('.late.o')
-            defer_constructor(obj, late, init)
-            target.check_object(late.read_bytes(), path.name + ' deferred')
-            undef = subprocess.check_output(['xcrun', 'nm', '-u', str(late)], text=True)
-            bad = [line for line in undef.splitlines()
-                   if 'IOMobileFramebuffer' in line or 'IOAV' in line or 'IOAVElement' in line]
-            if bad:
-                raise SystemExit('Unexpected undefined IOMobileFramebuffer symbols:\n' + '\n'.join(bad))
-            obj = late
+        init = '__GLOBAL__sub_I_' + path.name
+        late = obj.with_suffix('.late.o')
+        defer_constructor(obj, late, init)
+        target.check_object(late.read_bytes(), path.name + ' deferred')
+        undef = subprocess.check_output(['xcrun', 'nm', '-u', str(late)], text=True)
+        bad = [line for line in undef.splitlines()
+               if 'IOMobileFramebuffer' in line or 'IOAV' in line or 'IOAVElement' in line]
+        if bad:
+            raise SystemExit('Unexpected undefined IOMobileFramebuffer symbols:\n' + '\n'.join(bad))
+        obj = late
         objects.append(obj)
 
-    # Audit the compiled vtable slot by slot before the bootstrap is compiled: the
-    # owned set and the IOService slot indices come from what clang actually emitted.
-    data = objects[0].read_bytes()
-    sections, symbols = object_layout(data)
-    count = len(abi['slots'])
-    entries = object_vtable(data, sections, symbols, '__ZTV19NativeLegacyDisplay', count)
-    if any(entry is None for entry in entries):
-        raise SystemExit('Owned vtable is not an exact authenticated-pointer array of 483 entries')
-    diversities = [int(diversity, 16) for _, diversity in abi['slots']]
-    owned, guards, ioservice, failures = [], [], {}, []
-    ioservice_diversity = {}
-    owned_labels = {abi['names'][name][0] if name in abi['names'] else name for name in abi['methods']}
-    for index, (symbol, discriminator) in enumerate(entries):
-        label = demangled_label(symbol)
-        if index < abi['base_slots']:
-            if label in IOSERVICE_SLOTS:
-                # pl43 owned these six IOService slots without checking them. The
-                # runtime re-signs their entries with tb710fu_gop_slot_diversity[index]
-                # because every call site builds its PAC modifier from that slot
-                # address and that 16-bit discriminator; if clang emitted anything
-                # else for the override, the very first virtual call through
-                # IOService (start/registerService/retain path) traps on the tablet.
-                if label in ioservice:
-                    raise SystemExit(f'IOService::{label} appears at slots '
-                                     f'{ioservice[label]} and {index}')
-                if not diversities[index]:
-                    raise SystemExit(f'IOService::{label} slot {index}: fixture has no diversity')
-                if discriminator != diversities[index]:
-                    failures.append(
-                        f'IOService::{label} slot {index}: compiled diversity '
-                        f'{discriminator:#x} != fixture {diversities[index]:#x}')
-                ioservice[label] = index
-                ioservice_diversity[label] = diversities[index]
-            continue
-        if discriminator != diversities[index] and index not in REBOUND_SLOTS:
-            failures.append(f'slot {index}: diversity {discriminator:#x} != {diversities[index]:#x}')
-        if label is not None and label in owned_labels:
-            owned.append(index)
-        else:
-            guards.append(index)
-    if failures:
-        raise SystemExit('\n'.join(failures[:8]))
-    expected_owned = set(abi['methods'].values())
-    if set(owned) != expected_owned:
-        raise SystemExit(f'Owned slots {sorted(owned)} differ from the classified methods {sorted(expected_owned)}')
-    if len(set(owned) | set(guards)) != count - abi['base_slots']:
-        raise SystemExit('Legacy slot coverage is not exact')
-    for name in IOSERVICE_SLOTS:
-        if name not in ioservice:
-            raise SystemExit(f'IOService::{name} slot was not located in the owned vtable')
+    owned, guards, ioservice, ioservice_diversity = audit_vtable(objects[0], abi, 'NativeLegacyDisplay')
+    external = audit_vtable(objects[1], abi, 'Tb710fuExternalDisplay')
+    if (external[0], external[2]) != (owned, ioservice):
+        raise SystemExit('The external display must own the same slots as the panel display: '
+                         'both are adopted with one slot list')
 
     generate_traits(output / 'GopDisplayTraits.h', abi, sorted(owned), ioservice)
     # libTb710fuA750.a is force-loaded into the same kernel and defines the real
@@ -2951,6 +2961,7 @@ def main():
             raise SystemExit(f'Archive references an original family symbol: {original}')
     defined = subprocess.check_output(['xcrun', 'nm', '-g', '-U', '-n', *map(str, objects)], text=True)
     for symbol in ('__ZTV19NativeLegacyDisplay', '__ZN19NativeLegacyDisplay10gMetaClassE',
+                   '__ZTV22Tb710fuExternalDisplay', '__ZN22Tb710fuExternalDisplay10gMetaClassE',
                    'native_tb710fu_legacy_parent', 'native_tb710fu_gop_display_start'):
         if defined.count(symbol) != 1:
             raise SystemExit(f'{symbol} is not defined exactly once in the archive')

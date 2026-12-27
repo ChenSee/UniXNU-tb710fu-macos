@@ -12,13 +12,13 @@
 // mapping is not exactly wrong, but it is 2 MiB-granular at best and carries no per-page
 // attributes: the DPU fetch of the scanout or of a compositor slot has no page-table entry it can
 // use with the memory type the hardware expects. The tables below instead describe the firmware
-// splash reservation with an L3 page table and leave the compositor's four 32 MiB slots as a
+// splash reservation with an L3 page table and leave the compositor's 32 MiB slots as a
 // window the driver fills through native_ufs_dpu_map.
 //
 // Board facts this file depends on, all measured rather than assumed:
 //   - the GOP framebuffer is at 0xd5100000 with 3200x2000x4 = 25,600,000 bytes  (COM5 boot log)
 //   - the firmware reserves exactly [0xd5100000, 0xd7c00000), 0x2b00000 bytes  (ADT /reserved-memory/splash_region)
-//   - kDpuWindow=0x10000000, kDpuSlots=4, kDpuSlotBytes=32 MiB, kDpuSlotTables=16  (ShengUfs constants)
+//   - kDpuWindow=0x10000000, kDpuSlots=12 (patches/ufs/0017), kDpuSlotBytes=32 MiB, kDpuSlotTables=16
 //
 // The constants are NOT copied from caihong: its panel is 3000x2120 with pitch 9024, this one is
 // 3200x2000 with stride 12800. Only the table layout and the entry attribute word are shared,

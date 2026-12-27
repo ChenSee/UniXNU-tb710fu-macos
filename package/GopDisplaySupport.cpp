@@ -305,6 +305,8 @@ constexpr uint16_t kMetaClassBaseDiversity = 0xcda1; /* "_ZTV15OSMetaClassBase" 
 constexpr uintptr_t kLegacySwapNotifyDispatchFixture = 0xfffffe000ac2e678ull;
 constexpr uintptr_t kLegacyRefreshPropertiesFixture = 0xfffffe000ac329d0ull;
 constexpr uintptr_t kLegacySwapInfoDispatchFixture = 0xfffffe000ac2e844ull;
+/* hotPlug_notify(unsigned long long): stores the state on the work loop and tells the clients. */
+constexpr uintptr_t kLegacyHotPlugNotifyFixture = 0xfffffe000ac2e954ull;
 constexpr unsigned kLegacyNotifyObjectOffset = 0x2108;
 
 bool gIoavProbed;
@@ -554,7 +556,7 @@ extern uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages, unsigne
  * (0=off, 1/2=enable; cached 2s in userland), probes linear direct-scanout
  * surfaces via NativeAdrenoMethodSetMetadata("DPUQ"), and binds a WC UBWC 4.0
  * companion IOSurface via "UBWC" (comp_handle + pixelOffset/pixelPitch/flagPitch/
- * totalBytes). Companions map into DPU SMMU slots 4..7 (kDpuSlots = 8) so slots
+ * totalBytes). Companions map into DPU SMMU slots 4..7 (of 12) so slots
  * 0..3 stay intact for linear fallback. */
 namespace {
 constexpr unsigned kUbwcSlots = 4;
@@ -3170,6 +3172,24 @@ extern "C" void native_legacy_hotplug_notify(void *display, uint64_t state)
     }
     printf("TB710FU GopDisplay: hotplug state %llu published to the family\n",
            (unsigned long long)state);
+}
+
+/* Plugging and unplugging while clients are connected: the family's own sender. */
+extern "C" void native_legacy_hotplug_send(void *display, uint64_t state)
+{
+    typedef void (*Fn)(void *, uint64_t);
+    Fn send = legacyFamilyFunction<Fn>(kLegacyHotPlugNotifyFixture);
+    uintptr_t notification = 0;
+    if (display) {
+        memcpy(&notification, (const unsigned char *)display + kLegacyNotifyObjectOffset, sizeof(notification));
+    }
+    if (!send || !notification) {
+        printf("TB710FU GopDisplay: hotplug sender unavailable, state only\n");
+        native_legacy_hotplug_notify(display, state);
+        return;
+    }
+    gHotplugSends = gHotplugSends + 1;
+    send(display, state);
 }
 
 extern "C" OSObject *native_legacy_ioav_timing(const void *data, uint32_t standardType, uint32_t timingStandard)

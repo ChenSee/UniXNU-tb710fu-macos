@@ -62,9 +62,11 @@ struct State {
     bool sparseControl, suspendAfterStart, guardEnumeration;
     bool rail, domainChanged, clocksChanged, started, ready, reverse;
     bool linkConfigured;
+    bool powered, dpActive; // DisplayPort shares the block, so either user keeps it powered
 };
 
 static State state = {};
+static IOLock *lock = nullptr; // the role worker and the DisplayPort worker
 
 static uint32_t read(const MmioRegion &region, unsigned offset)
 {
@@ -115,13 +117,8 @@ static bool orientation(bool &reverse)
     return true;
 }
 
-static void stop()
+static void powerDown()
 {
-    if (state.started) {
-        change(state.phy, kPcsReset, 1, 1);
-        change(state.phy, kPcsStart, 3, 0);
-        change(state.phy, kPcsPower, 1, 0);
-    }
     if (state.clocksChanged) {
         // qmp_combo_com_exit asserts both resets before disabling PIPE.
         // On this board a saved 0x80000001 means a halted clock. Replaying
@@ -148,18 +145,43 @@ static void stop()
     state = {};
 }
 
+static void stopLocked()
+{
+    if (state.started) {
+        change(state.phy, kPcsReset, 1, 1);
+        change(state.phy, kPcsStart, 3, 0);
+        change(state.phy, kPcsPower, 1, 0);
+    }
+    if (!state.dpActive) {
+        powerDown();
+        return;
+    }
+    // A monitor still uses the rail, the AUX clocks and the common block.
+    if (state.clocksChanged) change(state.gcc, kPipe, 1, 0);
+    state.started = state.ready = state.linkConfigured = false;
+    state.sparseControl = state.suspendAfterStart = state.guardEnumeration = false;
+    printf("TB710FU OTG: USB3 stopped, PHY kept for DisplayPort\n");
+}
+
+static void stop()
+{
+    if (lock) IOLockLock(lock);
+    stopLocked();
+    if (lock) IOLockUnlock(lock);
+}
+
 static bool fail(const char *stage)
 {
     printf("TB710FU OTG: USB3 unavailable stage=%s, retaining USB2\n", stage);
-    stop();
+    stopLocked();
     return false;
 }
 
-static bool start(volatile uint32_t *qs, bool invertPolarity, bool combo = false)
+// Rail, power domain, resets and AUX clocks. The caller releases them with powerDown().
+static bool powerUp()
 {
-    if (state.ready) return true;
-    if (!tb710fu_cdc_usb3_supply || !orientation(state.reverse)) return fail("orientation");
-    if (invertPolarity) state.reverse = !state.reverse;
+    if (state.powered) return true;
+    if (!tb710fu_cdc_usb3_supply) return fail("supply");
     if (!mapMmio(state.gcc, kGccUsb, 0x1000) || !mapMmio(state.domain, kGccPhy, 0x1000) ||
         !mapMmio(state.phy, kQmpBase, 0x3000)) return fail("map");
     state.power = read(state.domain, kPower);
@@ -197,19 +219,41 @@ static bool start(volatile uint32_t *qs, bool invertPolarity, bool combo = false
     change(state.gcc, kCommonAux, 1, 1);
     if (!waitBits(state.gcc, kAux, 0x80000001u, 1, 100, 10) ||
         !waitBits(state.gcc, kCommonAux, 0x80000001u, 1, 100, 10)) return fail("AUX gates");
+    state.powered = true;
+    return true;
+}
+
+// mode: 1 USB3, 2 four DisplayPort lanes, 3 USB3 and two DisplayPort lanes.
+static void configureCommon(uint32_t mode, bool reverse)
+{
+    const MmioRegion &phy = state.phy;
+    change(phy, 0x08, 1, 1);
+    change(phy, 0x1c, 0xf, 0xf);
+    write(phy, 0x10, reverse ? 3u : 2u);
+    write(phy, 0x00, mode);
+    // Release the reset overrides of the parts that this mode uses: bits 3:2 USB3, 1:0 DisplayPort.
+    change(phy, 0x1c, mode == 3 ? 0xfu : (mode == 2 ? 0x3u : 0xcu), 0);
+    change(phy, 0x0c, 3, 0);
+    change(phy, 0x04, 1, 0);
+}
+
+static bool startLocked(volatile uint32_t *qs, bool invertPolarity, bool combo)
+{
+    if (state.ready) return true;
+    if (state.dpActive) {
+        // Starting USB3 resets the whole PHY, which would drop the picture.
+        printf("TB710FU OTG: USB3 unavailable, DisplayPort uses the PHY, retaining USB2\n");
+        return false;
+    }
+    if (!orientation(state.reverse)) return fail("orientation");
+    if (invertPolarity) state.reverse = !state.reverse;
+    if (!powerUp()) return false;
     change(state.gcc, kPipeSource, 3, 0);
     change(state.gcc, kPipe, 1, 1);
     IODelay(10);
     if (!(read(state.gcc, kPipe) & 1u)) return fail("PIPE");
     const MmioRegion &phy = state.phy;
-    change(phy, 0x08, 1, 1);
-    change(phy, 0x1c, 0xf, 0xf);
-    write(phy, 0x10, state.reverse ? 3u : 2u);
-    // Qualcomm's USB3+DP configuration releases both reset overrides.
-    write(phy, 0x00, combo ? 3u : 1u);
-    change(phy, 0x1c, combo ? 0xfu : 0xcu, 0);
-    change(phy, 0x0c, 3, 0);
-    change(phy, 0x04, 1, 0);
+    configureCommon(combo ? 3u : 1u, state.reverse);
     change(phy, kPcsPower, 1, 1);
     state.started = true;
     for (const auto &setting : kTb710fuQmpInit) write(phy, setting.offset, setting.value);
@@ -236,6 +280,47 @@ static bool start(volatile uint32_t *qs, bool invertPolarity, bool combo = false
     }
     state.ready = true;
     return true;
+}
+
+static bool start(volatile uint32_t *qs, bool invertPolarity, bool combo = false)
+{
+    if (lock) IOLockLock(lock);
+    const bool ok = startLocked(qs, invertPolarity, combo);
+    if (lock) IOLockUnlock(lock);
+    return ok;
+}
+
+static unsigned acquireDp(bool fourLane, bool reverse)
+{
+    if (state.ready) {
+        // USB3 keeps two lanes. Enable DisplayPort beside it without a reset: the xHCI is live.
+        if (state.reverse != reverse) {
+            printf("TB710FU OTG: DisplayPort and USB3 disagree on the plug side (%u/%u)\n",
+                   reverse ? 1u : 0u, state.reverse ? 1u : 0u);
+            return 0;
+        }
+        write(state.phy, 0x00, 3u);
+        change(state.phy, 0x1c, 0x3u, 0);
+        state.dpActive = true;
+        return 2;
+    }
+    if (!powerUp()) return 0;
+    state.reverse = reverse;
+    state.dpActive = true;
+    configureCommon(fourLane ? 2u : 3u, reverse);
+    return fourLane ? 4 : 2;
+}
+
+static void releaseDp()
+{
+    if (!state.dpActive) return;
+    state.dpActive = false;
+    if (state.ready) {
+        change(state.phy, 0x1c, 0x3u, 0x3u);
+        write(state.phy, 0x00, 1u);
+    } else {
+        powerDown();
+    }
 }
 
 }

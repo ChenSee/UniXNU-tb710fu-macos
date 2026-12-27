@@ -16,7 +16,8 @@ PACKAGE = DEVICE / 'package/Tb710fuOtg'
 OUT = ROOT / 'build/tb710fu-otg'
 
 RECORD_CPP = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
-CPP_SOURCES = [PACKAGE / 'Tb710fuOtg.cpp']
+# Each source, and whether its metaclass constructor is deferred. The DisplayPort driver must have none.
+CPP_SOURCES = [(PACKAGE / 'Tb710fuOtg.cpp', True), (PACKAGE / 'Tb710fuDp.cpp', False)]
 TARGET = 'arm64e-apple-ios27.0'
 
 
@@ -108,9 +109,9 @@ def main():
     archive = OUT / 'libTb710fuOtg.a'
     archive.unlink(missing_ok=True)
     objects = []
-    includes = [PACKAGE, tree / '.cache/xnu-work/osfmk', tree / '.cache/xnu-work/libkern']
+    includes = [PACKAGE, DEVICE / 'package/Tb710fuInput', tree / '.cache/xnu-work/osfmk', tree / '.cache/xnu-work/libkern']
 
-    for source in CPP_SOURCES:
+    for source, deferred in CPP_SOURCES:
         output = OUT / (source.stem + '.o')
         command = adapter.compile_command(cpp_record, source, output, includes, [])
         command = ['--target=' + TARGET if value.startswith('--target=') else value for value in command]
@@ -120,6 +121,11 @@ def main():
         if result.returncode:
             raise SystemExit(f'{source.name}:\n{result.stdout[-6000:]}')
         target.check_object(output.read_bytes(), source.name)
+        if not deferred:
+            if b'__mod_init_func' in output.read_bytes():
+                raise SystemExit(f'{source.name}: a global constructor would never run')
+            objects.append(output)
+            continue
         late = output.with_suffix('.late.o')
         defer_constructor(output, late, '__GLOBAL__sub_I_' + source.name)
         target.check_object(late.read_bytes(), source.name + ' deferred')

@@ -269,13 +269,13 @@ int tb710fu_battmgr_receive(Tb710fuBattmgr *b, const uint8_t *data, uint32_t len
     }
     if (opcode == TB710FU_BATTMGR_OP_BATTERY_SET) {
         if (!b->charge_in_flight || length < 24 || le32(data + 12) != 10) {b->ignored++; return BmIgnored;}
-        b->charge_result = (int32_t)le32(data + 20);
-        if (!b->charge_result) {
-            b->charge_applied = b->charge_in_flight;
-            b->charge_sets++;
-            if (b->charge_applied == BmChargeRestore) {b->charge_dirty = 0; b->charge_tries = 0;}
-        }
+        const uint8_t what = b->charge_in_flight;
         b->charge_in_flight = 0;
+        b->charge_result = (int32_t)le32(data + 20);
+        if (b->charge_result) return BmAnswer;  /* refused: the next regular cycle tries again, not this one's end */
+        b->charge_applied = what;
+        b->charge_sets++;
+        if (what == BmChargeRestore) {b->charge_dirty = 0; b->charge_tries = 0;}
         tb710fu_battmgr_refresh(b, 0);  /* read the battery's state back */
         return BmAnswer;
     }

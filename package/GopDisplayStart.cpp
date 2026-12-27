@@ -128,12 +128,17 @@ static OSData *tb710fu_display_edid(void)
 }
 extern "C" void tb710fu_gop_meta_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
+// The USB-C monitor's display (GopExternalDisplay.cpp), the same class binding with a table of its own.
+extern "C" void tb710fu_ext_meta_init(void) __asm__("__GLOBAL__sub_I_GopExternalDisplay.cpp");
+extern "C" IOService *tb710fu_ext_display_allocate(void);
 
 namespace {
 volatile uint32_t gGopStarted = 0;
 const OSMetaClass *gLegacyParent = nullptr;
 uintptr_t gLegacyVtable = 0;
 uint64_t *gLegacyTable = nullptr;
+uint64_t *gExternalTable = nullptr;
+volatile uint32_t gPanelDisplayReady = 0;
 
 // Resolve one live family vtable entry for this call site.
 //
@@ -216,17 +221,9 @@ bool legacyVtableLooksReviewed(uintptr_t vtable)
     }
     return true;
 }
-}  // namespace
 
-extern "C" const OSMetaClass *native_tb710fu_legacy_parent(void)
-{
-    if (!gLegacyParent) {
-        panic("TB710FU GopDisplay: IOMobileFramebufferLegacy parent not resolved before NativeLegacyDisplay metaclass init");
-    }
-    return gLegacyParent;
-}
-
-extern "C" void native_tb710fu_gop_adopt(void *object)
+/* Both display classes own the same slots (checked by the build script). */
+void adoptTable(void *object, uint64_t **slotTable)
 {
     if (!object || !gLegacyVtable) {
         return;
@@ -236,7 +233,7 @@ extern "C" void native_tb710fu_gop_adopt(void *object)
     if (!staticTable) {
         return;
     }
-    if (!gLegacyTable) {
+    if (!*slotTable) {
         uint64_t *table = (uint64_t *)IOMallocZero(sizeof(uint64_t) * TB710FU_GOP_SLOT_COUNT);
         if (!table) {
             printf("TB710FU GopDisplay: no memory for the adopted vtable, display left inert\n");
@@ -258,7 +255,7 @@ extern "C" void native_tb710fu_gop_adopt(void *object)
             uint64_t disc = ptrauth_blend_discriminator(&table[slot], tb710fu_gop_slot_diversity[slot]);
             table[slot] = (uint64_t)(uintptr_t)ptrauth_sign_unauthenticated(stripped, ptrauth_key_function_pointer, disc);
         }
-        gLegacyTable = table;
+        *slotTable = table;
         printf("TB710FU GopDisplay: adopted %u legacy + 6 base overrides (resigned at %p)\n",
                TB710FU_GOP_OWNED_COUNT, (void *)table);
     }
@@ -267,7 +264,26 @@ extern "C" void native_tb710fu_gop_adopt(void *object)
     // (ptrauth_string_discriminator("_ZTV15OSMetaClassBase")), confirmed in the
     // 26C5035r kernelcache: "movk x17,#0xcda1,lsl#48; autda x16,x17".
     uint64_t vdisc = ptrauth_blend_discriminator(object, 0xcda1u);
-    *(uintptr_t *)object = (uintptr_t)ptrauth_sign_unauthenticated(gLegacyTable, ptrauth_key_cxx_vtable_pointer, vdisc);
+    *(uintptr_t *)object = (uintptr_t)ptrauth_sign_unauthenticated(*slotTable, ptrauth_key_cxx_vtable_pointer, vdisc);
+}
+}  // namespace
+
+extern "C" const OSMetaClass *native_tb710fu_legacy_parent(void)
+{
+    if (!gLegacyParent) {
+        panic("TB710FU GopDisplay: IOMobileFramebufferLegacy parent not resolved before NativeLegacyDisplay metaclass init");
+    }
+    return gLegacyParent;
+}
+
+extern "C" void native_tb710fu_gop_adopt(void *object)
+{
+    adoptTable(object, &gLegacyTable);
+}
+
+extern "C" void native_tb710fu_gop_adopt_external(void *object)
+{
+    adoptTable(object, &gExternalTable);
 }
 
 // Qualified base calls in NativeLegacyDisplay.cpp are routed here: the live
@@ -761,8 +777,63 @@ extern "C" void native_tb710fu_gop_display_start(void)
         printf("TB710FU GopDisplay: registerService\n");
         display->registerService();
         printf("TB710FU GopDisplay: registered\n");
+        __atomic_store_n(&gPanelDisplayReady, 1u, __ATOMIC_RELEASE);
     }
     display->release();
     resources->release();
 }
 
+/* Registers the display for the USB-C monitor, unplugged. The DisplayPort worker calls this on its own thread.
+ * 0: registered, 1: the panel's display has not started yet, below 0: it cannot be registered. */
+extern "C" int tb710fu_ext_display_attach(void)
+{
+    if (!__atomic_load_n(&gPanelDisplayReady, __ATOMIC_ACQUIRE)) {
+        return 1;
+    }
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) {
+        return -1;
+    }
+    tb710fu_ext_meta_init();
+    if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) {
+        return -2;
+    }
+    OSDictionary *matching = IOService::serviceMatching("IOResources");
+    IOService *resources = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
+    OSSafeReleaseNULL(matching);
+    if (!resources) {
+        return -3;
+    }
+    int result = -4;
+    IOService *display = nullptr;
+    IOService *provider = allocate_gop_provider();
+    if (provider) {
+        provider->setName("dispext0");
+        if (!provider->attach(resources)) {
+            result = -5;
+        } else {
+            (void)provider->start(resources);
+            display = tb710fu_ext_display_allocate();
+            result = display && display->init() ? 0 : -6;
+        }
+    }
+    if (result == 0) {
+        display->setProperty("IOClass", "IOMobileFramebuffer");
+        display->setProperty("IOMatchCategory", "IOMobileFramebuffer");
+        display->setProperty("IOProviderClass", provider->getMetaClass()->getClassName());
+        display->setName("IOMobileFramebuffer");
+        if (!display->attach(provider)) {
+            result = -7;
+        } else if (!display->start(provider)) {
+            display->detach(provider);
+            result = -8;
+        } else {
+            display->registerService();
+        }
+    }
+    OSSafeReleaseNULL(display);
+    OSSafeReleaseNULL(provider);
+    resources->release();
+    printf("TB710FU external display: attach %d\n", result);
+    return result;
+}

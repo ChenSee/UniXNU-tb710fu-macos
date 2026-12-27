@@ -6,6 +6,7 @@
 // against macOS 27.3 26C5035r) with only slots 7 (getMetaClass), 292 (defaultPowerState=3),
 // 419 (regRead64), 420 (regWrite32), and 421 (regWrite64 hi-lo quirk) overridden.
 #include "Tb710fuOtgAbi.h"
+#include "Tb710fuDp.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOInterruptController.h>
@@ -358,7 +359,6 @@ static bool selectPipeClock(volatile uint32_t *qs, bool superspeed)
 }
 
 #include "Tb710fuUsb3Phy.h"
-#include "Tb710fuDp.h"
 
 // DWC_usb31 1.90a has a separate link register bank at 0xd000.
 // Offsets here are relative to the global window at 0xc000.
@@ -408,6 +408,22 @@ static bool configureHostLink(volatile uint32_t *g, volatile uint32_t *qs, bool 
              ((afterL ^ wantL) & forceGen1));
 }
 
+// Set while the host runs without USB3 because DisplayPort took its lanes.
+static bool gUsb2ForDisplay = false;
+
+// The AltMode report follows the attach report. Once USB3 runs, its lanes cannot be taken back without
+// dropping the bus, so with tb710fu-dp on every new device waits up to two seconds for that report.
+// Without tb710fu-dp this returns at once.
+static bool displayWantsAllLanes()
+{
+    int mux = tb710fu_dp_pending_mux();
+    for (unsigned wait = 0; mux == 0 && wait < 40; ++wait) {
+        IOSleep(50);
+        mux = tb710fu_dp_pending_mux();
+    }
+    return mux == 2;
+}
+
 bool switchDwc3Role(bool host)
 {
     MmioRegion gbl = {}, scratch = {};
@@ -438,8 +454,13 @@ bool switchDwc3Role(bool host)
         qs[0x10 / 4] = qs[0x10 / 4] & ~((1u << 20) | (1u << 28));
         barrier();
     }
-    const int usb3Mode = host ? __atomic_load_n(&gUsb3Requested, __ATOMIC_ACQUIRE) : 0;
-    if (host && usb3Mode > 0 && !DpPhy::gPhy.dpOnly4Lane) {
+    int usb3Mode = host ? __atomic_load_n(&gUsb3Requested, __ATOMIC_ACQUIRE) : 0;
+    gUsb2ForDisplay = usb3Mode > 0 && displayWantsAllLanes();
+    if (gUsb2ForDisplay) {
+        printf("TB710FU OTG: monitor uses all four lanes, USB2 only\n");
+        usb3Mode = 0;
+    }
+    if (host && usb3Mode > 0) {
         // Clear UX_EXIT_PX (bit 27) and SUSPHY (bit 17) before PHY init per Linux dwc3_ss_phy_setup.
         gbl.va[0x2c0 / 4] = gbl.va[0x2c0 / 4] & ~((1u << 27) | (1u << 17));
         barrier();
@@ -1216,6 +1237,8 @@ static int restoreDevice(bool restoreRepeater, bool restoreController)
     if (restoreRepeater && !repeaterSetHostMode(false)) return -34;
     if (restoreController && !switchDwc3Role(false)) return -35;
     if (Usb3Phy::state.ready) Usb3Phy::stop();
+    // CDC must own the port again before the rail vote goes away with it: let DisplayPort finish.
+    for (unsigned wait = 0; wait < 60 && Usb3Phy::state.dpActive; ++wait) IOSleep(50);
     if (gSmmuRestorePending && !ensureSmmuCoherent(false)) return -36;
     printf("TB710FU OTG: CDC mapping restored bank=%u cbar=%08x sctlr=%08x\n",
            gSmmuBank, gSmmuSavedCbar, gSmmuSavedSctlr);
@@ -1579,6 +1602,18 @@ static void otgWorker(void *, wait_result_t)
             clock_interval_to_deadline(intervalMs, kMillisecondScale, &deadline);
             IOLockSleepDeadline(gRoleLock, &gRoleWanted, deadline, THREAD_UNINT);
             if (gRoleWanted == gRoleApplied) {
+                if (host && gUsb2ForDisplay && gXhciRegs.va) {
+                    // The next device may want USB3 lanes, so do not keep this USB2 host after the unplug.
+                    const uint32_t cap = gXhciRegs.va[0] & 0xffu;
+                    const volatile uint32_t *op = gXhciRegs.va + cap / 4;
+                    const bool empty = gCableDetached && !((op[0x400 / 4] | op[0x410 / 4]) & 1u);
+                    idleSamples = empty ? idleSamples + 1 : 0;
+                    if (idleSamples >= 2) {
+                        printf("TB710FU OTG: monitor unplugged, releasing the USB2 host\n");
+                        gRoleWanted = kRoleDevice;
+                        break;
+                    }
+                }
                 if (host && Usb3Phy::state.ready && gXhciRegs.va) {
                     const uint32_t cap = gXhciRegs.va[0] & 0xffu;
                     const volatile uint32_t *op = gXhciRegs.va + cap / 4;
@@ -1763,46 +1798,32 @@ extern "C" void tb710fu_otg_ucsi_update(int connected, int usb, int partner, uin
     IOLockUnlock(gRoleLock);
 }
 
-extern "C" void tb710fu_dp_altmode_update(uint8_t port, uint8_t orientation, uint8_t mux_ctrl,
-                                          uint16_t svid, uint8_t pin_assignment,
-                                          uint8_t hpd_state, uint8_t hpd_irq)
+extern "C" bool tb710fu_qmp_dp_available(void)
 {
-    if (!DpCtrl::gDp.started || !DpCtrl::gDp.lock) {
-        DpCtrl::gDp.port = port;
-        DpCtrl::gDp.orientation = orientation;
-        DpCtrl::gDp.muxCtrl = mux_ctrl;
-        DpCtrl::gDp.svid = svid;
-        DpCtrl::gDp.pinAssignment = pin_assignment;
-        DpCtrl::gDp.hpdState = hpd_state;
-        DpCtrl::gDp.hpdIrq = hpd_irq;
-        DpCtrl::gDp.altNotifyCount++;
-        DpCtrl::gDp.workPending = true;
-        return;
-    }
-    IOLockLock(DpCtrl::gDp.lock);
-    const bool changed = (DpCtrl::gDp.port != port) ||
-                         (DpCtrl::gDp.orientation != orientation) ||
-                         (DpCtrl::gDp.muxCtrl != mux_ctrl) ||
-                         (DpCtrl::gDp.svid != svid) ||
-                         (DpCtrl::gDp.pinAssignment != pin_assignment) ||
-                         (DpCtrl::gDp.hpdState != hpd_state) ||
-                         (hpd_irq != 0u);
-    DpCtrl::gDp.port = port;
-    DpCtrl::gDp.orientation = orientation;
-    DpCtrl::gDp.muxCtrl = mux_ctrl;
-    DpCtrl::gDp.svid = svid;
-    DpCtrl::gDp.pinAssignment = pin_assignment;
-    DpCtrl::gDp.hpdState = hpd_state;
-    DpCtrl::gDp.hpdIrq = hpd_irq;
-    DpCtrl::gDp.altNotifyCount++;
-    if (changed) {
-        if (hpd_irq != 0u) {
-            DpCtrl::gDp.retrainReq = true;
-        }
-        DpCtrl::gDp.workPending = true;
-        IOLockWakeup(DpCtrl::gDp.lock, &DpCtrl::gDp.workPending, false);
-    }
-    IOLockUnlock(DpCtrl::gDp.lock);
+    if (!gRoleLock || !Usb3Phy::lock) return false;
+    IOLockLock(gRoleLock);
+    const bool host = gRoleApplied == kRoleHost && gRoleWanted == kRoleHost;
+    IOLockUnlock(gRoleLock);
+    return host;
+}
+
+extern "C" unsigned tb710fu_qmp_dp_acquire(bool fourLane, bool reverse)
+{
+    if (!tb710fu_qmp_dp_available()) return 0;
+    IOLockLock(Usb3Phy::lock);
+    const unsigned lanes = Usb3Phy::acquireDp(fourLane, reverse);
+    IOLockUnlock(Usb3Phy::lock);
+    printf("TB710FU OTG: DisplayPort lanes=%u reverse=%u usb3=%u\n", lanes, reverse ? 1u : 0u,
+           Usb3Phy::state.ready ? 1u : 0u);
+    return lanes;
+}
+
+extern "C" void tb710fu_qmp_dp_release(void)
+{
+    if (!Usb3Phy::lock) return;
+    IOLockLock(Usb3Phy::lock);
+    Usb3Phy::releaseDp();
+    IOLockUnlock(Usb3Phy::lock);
 }
 
 extern "C" void tb710fu_otg_start(void)
@@ -1863,7 +1884,8 @@ extern "C" void tb710fu_otg_start(void)
 
     gRoleLock = IOLockAlloc();
     registerUsb3Control();
-    DpCtrl::start();
+    Usb3Phy::lock = IOLockAlloc();
+    tb710fu_dp_start();
     gOtgStage = 5;
     updateHostTelemetry();
 

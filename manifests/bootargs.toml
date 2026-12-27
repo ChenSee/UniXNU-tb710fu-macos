@@ -273,6 +273,15 @@ diagnostic = false
 description = "Enable SM8650 LLCC CPUSS cache slice activation (SCID 1, 5120 KiB)."
 
 [[bootarg]]
+name = "tb710fu-dp"
+type = "u32"
+default = "0"
+driver = "Tb710fuOtg"
+layer = "L1.5"
+diagnostic = false
+description = "USB-C DisplayPort output (1 = colour bars, 2 = second desktop)."
+
+[[bootarg]]
 name = "tb710fu-otg"
 type = "u32"
 default = "1"
