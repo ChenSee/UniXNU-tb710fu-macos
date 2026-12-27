@@ -13,7 +13,7 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 
 ### 브랜치 `locked-bl-pl367` (2026-12-27, 실기 미확인)
 
-원본 `dev`(fec02b4, pl367)를 합쳤다: X4 3.3 GHz, UFS 읽기 경로, 스케줄러·유휴 전력, GPU 클럭. 커널과 GPU addon을 CI에서 빌드하고 있고, 태블릿에서는 아직 부팅하지 않았다. 할 일 2·3은 이 브랜치에서 이어 간다.
+원본 `dev`(fec02b4, pl367)를 합쳤다: X4 3.3 GHz, UFS 읽기 경로, 스케줄러·유휴 전력, GPU 클럭. 커널(run 52118900531, 커밋 0d400ac)과 GPU addon(run 52112249283)은 CI를 통과했고, 태블릿에서는 아직 부팅하지 않았다. 할 일 2·3은 이 브랜치에서 이어 간다.
 
 - 원본과 다르게 둔 것: 0019(슬롯 b를 0x7F로 표시)는 뺐다. 두 손가락 끌기, 밝기 하한, 오디오 마운트 로그는 우리 것을 유지했다. 우리 0023의 X4 마스크는 원본 0039·0048·0050으로 바꿨다. `uefi-lzma.yml`과 `tools/ci_firmware.py`는 지웠다(원본이 unixnu-tb710uefi로 옮김. `locked-bl` 기록에 있음).
 - 첫 이미지는 지금의 6 GiB 메모리 창으로 만든다. 7.14 GiB는 그다음에 따로 시험한다(ADT의 `owned_memory_outside_reserved`, 커널 0044, 펌웨어 unixnu-tb710uefi@d4a545c의 메모리 표).
@@ -21,6 +21,9 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 - Y700에서 다음에 가져올 후보: UFS 완료 처리 전용 스레드(우선순위 93, `UfsDeliverPool.h`). GPU IFPC는 충돌 사례(72) 때문에 넣지 않는다.
 - **충전 제한** (`Tb710fuBattmgr`, 실기 미확인): 부팅 인자 `tb710fu-charge-limit=80` 또는 `sudo sysctl kern.tb710fu_charge_limit=80`(재시동하면 사라짐). 0 또는 50–99. 한도에서 충전 전류를 0으로 두고, 5 % 아래로 내려가거나 충전기를 빼거나 끄면 펌웨어의 최대값(속성 11)으로 되돌린다. 기본은 끔.
 - **USB-C 화면 출력** (`Tb710fuDp.cpp`, `GopExternalDisplay.cpp`, 실기 미확인): 부팅 인자 `tb710fu-dp`, 기본 0(끔), 1은 링크 연결과 색 막대, 2는 두 번째 바탕화면. 이전의 복제 코드(`Tb710fuDpPhy.h`, `Tb710fuDpScanout.h`)는 화면이 나올 수 없는 상태라 지웠다. UniXNU-caihong의 PadDp를 옮기고 레노버 SM8650 커널과 대조했다. 8비트 SDR, 최대 3840×2160이고 소리는 없다. 시험 순서: `1`로 색 막대 확인 → `2`. 상태는 `sysctl kern.tb710fu_dp_status`로 본다. 모니터 표면은 화면 SMMU 슬롯 8–11을 쓴다(`patches/ufs/0017`: 8 → 12칸).
+- 만들어 둔 이미지(둘 다 `VERIFY PASS`, `FAT CHECK PASS`, 아직 쓰지 않음). 위 커널과 새 GPU addon·trust cache, ADT `no-effaceable-storage=1`, 메모리 창은 지금과 같은 6 GiB:
+  - `slot-b-6g-pl367`: 충전 제한 80 %, 화면 출력 끔. **먼저 이것으로 부팅과 기본 기능을 확인한다.**
+  - `slot-b-6g-pl367-dp`: 위 + `tb710fu-dp=2`(두 번째 바탕화면).
 - `slot-b-6g-dim`: 밝기가 끝없이 내려가던 문제를 고친 이미지. `VERIFY PASS`, 아직 쓰지 않음. 먼저 개인 백업을 한다.
 
 지금 슬롯 b는 1회용으로 부팅했으므로, **macOS를 재시동하면 안드로이드로 간다.** 돌아오려면 안드로이드에서 KernelSU 앱 → 모듈 "Reboot to macOS"(v2)를 누른다.
