@@ -56,7 +56,7 @@ def firmware_patches(directory):
         groups[parts[1]].append(path)
     # The firmware receipt makes claims about these specific board changes.
     for target, required in (('unixnu', {'0003', '0005'}), ('simplefb', {'0001'}),
-                             ('darwinboot', {'0002', '0004'})):
+                             ('darwinboot', {'0002'})):
         numbers = [p.name[:4] for p in groups[target]]
         if missing := required.difference(numbers):
             raise SystemExit(f'Missing {target} firmware patches: {sorted(missing)}')
@@ -108,7 +108,15 @@ def prepare_darwinboot(source, output):
     if not (tree / '.git').exists():
         command(['git', '-C', source, 'submodule', 'update', '--init', '--depth', '1',
                  '--', 'drivers/DarwinBoot'], ROOT, output / 'darwinboot-submodule.log')
-    check_revision(tree, LOCK['darwin_boot']['commit'])
+    # The framework's gitlink is older. A 16 KiB-page kernel needs the loader that aligns it to 32 MiB.
+    pinned = LOCK['darwin_boot']['commit']
+    if subprocess.check_output(['git', '-C', str(tree), 'rev-parse', 'HEAD'], text=True).strip() != pinned:
+        command(['git', '-C', tree, 'fetch', '--depth', '1', 'origin', pinned], ROOT,
+                output / 'darwinboot-fetch.log')
+        command(['git', '-C', tree, 'checkout', '--detach', pinned], ROOT, output / 'darwinboot-checkout.log')
+    check_revision(tree, pinned)
+    if not re.search(r'^#define BLOCK_SIZE\s+SIZE_32MB', (tree / 'DarwinBootPkg/Driver/DarwinBoot.c').read_text(), re.M):
+        raise SystemExit('DarwinBoot does not align the kernel to 32 MiB')
     return tree
 
 
@@ -142,6 +150,8 @@ def main():
     if args.bands:
         if not args.lzma:
             raise SystemExit('--bands needs --lzma')
+        if not any(path.name.startswith('0004-') for path in groups['darwinboot']):
+            raise SystemExit('--bands needs 0004, which was dropped with the 32 MiB DarwinBoot')
         groups['darwinboot'] = bands_on(groups['darwinboot'], output / 'patches')
     if args.mode == 'check-patches':
         patch_series(source, groups['unixnu'], check_only=True)
