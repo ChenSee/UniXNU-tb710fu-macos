@@ -23,6 +23,10 @@ PATCHES = (
     ROOT / 'patches/ufs/0014-tb710fu-split-root-data-partition.patch',
     ROOT / 'patches/ufs/0015-tb710fu-atomic-slot-count.patch',
     ROOT / 'patches/ufs/0016-tb710fu-stream-prdt.patch',
+    ROOT / 'patches/ufs/0017-tb710fu-dpu-8slots.patch',
+    ROOT / 'patches/ufs/0018-tb710fu-read-pipeline-16k.patch',
+    # 0019 (marks boot_b successful, 0x7F) is left out on purpose: with a locked bootloader slot b must
+    # stay a one-shot attempt, so that a failed boot always returns to Android on slot a.
 )
 
 

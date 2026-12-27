@@ -13,6 +13,7 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include <kern/kalloc.h>
 #include <kern/thread.h>
@@ -1520,6 +1521,29 @@ static constexpr uint32_t kSsEnumDoneDb = 4;
 static constexpr uint32_t kSsMaxResumes = 16;
 static constexpr uint32_t kSsResumeGapTicks = 20;
 
+// AppleUSBXHCI has no suspend/resume support for this DWC3, so keep the system awake (the display may
+// still turn off) from before the controller starts until the port is back in device mode. A blocked
+// role keeps the hold: the controller state is then unknown. The same trap reset the SM8750 port
+// (chenyuhao0628/legion-y700-gen4-macos, pitfall 64). Only otgWorker calls this.
+static void holdSystemAwake(bool on)
+{
+    static IOPMDriverAssertionID assertion = kIOPMUndefinedDriverAssertionID;
+    static bool held = false;
+    if (on == held) return;
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    if (!root) return;
+    const IOPMDriverAssertionLevel level = on ? kIOPMDriverAssertionLevelOn : kIOPMDriverAssertionLevelOff;
+    IOReturn rc = kIOReturnSuccess;
+    if (assertion == kIOPMUndefinedDriverAssertionID) {
+        assertion = root->createPMAssertion(kIOPMDriverAssertionCPUBit, level, gStatusSvc, "TB710FU USB host");
+        if (assertion == kIOPMUndefinedDriverAssertionID) rc = kIOReturnNoResources;
+    } else {
+        rc = root->setPMAssertionLevel(assertion, level);
+    }
+    if (rc == kIOReturnSuccess) held = on;
+    printf("TB710FU OTG: system sleep %s rc=%08x\n", on ? "held off" : "allowed", rc);
+}
+
 static void otgWorker(void *, wait_result_t)
 {
     if (gOtgMode == 2) {
@@ -1679,6 +1703,7 @@ static void otgWorker(void *, wait_result_t)
         IOLockUnlock(gRoleLock);
 
         if (targetRole == kRoleHost && gRoleApplied != kRoleHost) {
+            holdSystemAwake(true);
             gRoleApplied = enterHostMode();
             if (gRoleApplied != kRoleHost) {
                 IOLockLock(gRoleLock);
@@ -1697,6 +1722,7 @@ static void otgWorker(void *, wait_result_t)
                 IOLockUnlock(gRoleLock);
             }
         }
+        holdSystemAwake(gRoleApplied != kRoleDevice);
         updateHostTelemetry();
     }
 }
