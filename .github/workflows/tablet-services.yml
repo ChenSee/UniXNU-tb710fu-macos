@@ -1,0 +1,38 @@
+name: Tablet services
+# Prebuilt background services for the tablet's macOS, which has no compiler.
+on:
+  workflow_dispatch:
+  push:
+    paths: [tools/tb710fu-controls/power-mode.c, tools/macos/install-services.sh, .github/workflows/tablet-services.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and check
+        run: |
+          set -euo pipefail
+          o=tb710fu-services; mkdir "$o"
+          xcrun clang -arch arm64 -mmacosx-version-min=26.0 -Wall -Wextra -Werror -O2 -fblocks -framework IOKit \
+            -framework CoreFoundation tools/tb710fu-controls/power-mode.c -o "$o/tb710fu-power-mode"
+          codesign -s - -f "$o/tb710fu-power-mode"; codesign -v "$o/tb710fu-power-mode"; file "$o/tb710fu-power-mode"
+          cp tools/macos/install-services.sh tools/tb710fu-audiomxd-guard.sh "$o/"
+          cp tools/tb710fu-controls/com.tb710fu.power-mode.plist tools/org.unixnu.audiomxd-guard.plist "$o/"
+          plutil -lint "$o"/*.plist; for f in "$o"/*.sh; do bash -n "$f"; done; chmod +x "$o"/*.sh
+          (cd "$o" && shasum -a 256 tb710fu-power-mode ./*.sh ./*.plist > SHA256SUMS)
+          tar -cf tb710fu-services.tar "$o"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tb710fu-services-${{ matrix.runner }}-${{ github.run_id }}
+          path: tb710fu-services.tar
+          if-no-files-found: error
+          retention-days: 14
