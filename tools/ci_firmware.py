@@ -306,17 +306,11 @@ def main():
                                'framework_tools_patch': True}
     handoff = {'enabled': bool(args.lzma), 'bands_painted': bool(args.bands), 'hardware_verified': False}
     if args.lzma:
-        entry_source = source / 'drivers/DarwinBoot/DarwinBootPkg/Driver/Entry.S'
-        entry_text = entry_source.read_text()
-        if entry_text.count('TB_HANDOFF_COLOR') != 5:
-            raise SystemExit('DarwinBoot post-green stage patch missing from built source')
-        handoff.update({'entry_source_sha256': hashlib.sha256(entry_source.read_bytes()).hexdigest(),
-                        'bands': {'green': 'DarwinEnter started',
-                                  'orange': 'data-cache maintenance finished',
-                                  'yellow': 'instruction-cache maintenance finished',
-                                  'cyan': 'MMU disable and ISB completed',
-                                  'white': 'TLB maintenance finished; next instruction branches to kernel'},
-                        'boot_args_and_entry_registers_preserved': True})
+        driver_dir = source / 'drivers/DarwinBoot/DarwinBootPkg/Driver'
+        handoff.update({'darwinboot_commit': LOCK['darwin_boot']['commit'], 'kernel_alignment_bytes': 0x2000000,
+                        'stage_marker': 'green 24x24 square, bottom right: DarwinEnter started',
+                        'driver_source_sha256': hashlib.sha256((driver_dir / 'DarwinBoot.c').read_bytes()).hexdigest(),
+                        'entry_source_sha256': hashlib.sha256((driver_dir / 'Entry.S').read_bytes()).hexdigest()})
     report['handoff_stages'] = handoff
     (output / 'firmware-result.json').write_text(json.dumps(report, indent=2) + '\n')
     shutil.copy2(fd, output / 'SILICIUM_UEFI.fd')
