@@ -50,3 +50,33 @@ jobs:
           name: host-tests-junit
           path: ${{ runner.temp }}/host-tests-junit.xml
           if-no-files-found: ignore
+
+  native-metal:
+    # The pinned GPU driver with our patch: its own C++ (ASan/UBSan) and Rust tests.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned driver and apply our patches
+        run: |
+          set -euo pipefail
+          rev=$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["native_metal"]["commit"])')
+          git init -q "$RUNNER_TEMP/nm"
+          git -C "$RUNNER_TEMP/nm" fetch -q --depth 1 https://github.com/UniXNU/NativeMetal.git "$rev"
+          git -C "$RUNNER_TEMP/nm" checkout -q FETCH_HEAD
+          python3 - <<'PY' > "$RUNNER_TEMP/list"
+          import re, pathlib
+          t = pathlib.Path('scripts/build-tb710fu-native-metal-v2.py').read_text()
+          block = t[t.index('DEVICE_NATIVE_METAL_PATCHES = ('):]
+          print('\n'.join(re.findall(r'^    "(patches/native-metal/[^"]+)"', block[:block.index('\n)\n')], re.M)))
+          PY
+          test -s "$RUNNER_TEMP/list"
+          while read -r p; do git -C "$RUNNER_TEMP/nm" apply --verbose "$PWD/$p"; done < "$RUNNER_TEMP/list"
+      - name: C++ tests
+        run: cd "$RUNNER_TEMP/nm" && python3 tools/run_cpp_tests.py
+      - name: Rust tests
+        if: always()
+        run: cd "$RUNNER_TEMP/nm" && cargo test --workspace --no-fail-fast

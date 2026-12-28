@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-NATIVE_METAL_COMMIT = "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"
+NATIVE_METAL_COMMIT = "19d7e705ad716b3659908a7bc2eb7536de0b65e0"
 EXPECTED_MESA_COMMIT = "85fda3b36405bcaea8bffc64aa4f2651dc90770d"
 TRIPLE = "arm64e-apple-macos27.0"
 RUST_TRIPLE = "arm64e-apple-darwin"
@@ -39,49 +39,9 @@ MESA_COMPILER_PATCHES = (
 # Mainline handles GMEM selection, CoreImage arguments, submit locking, viewport
 # and VFD caching. The AIR and texture-view changes are rebased together in 0023.
 DEVICE_NATIVE_METAL_PATCHES = (
-    "patches/native-metal/0001-reflect-air-stage-input-attributes.patch",
-    "patches/native-metal/0002-vfd-convert-int-vertex-attr-to-float-stage-in.patch",
-    "patches/native-metal/0003-a750-use-late-z-for-fs-kill-draws.patch",
-    "patches/native-metal/0004-universal-high-refresh-rate-displaylink-unlock.patch",
-    "patches/native-metal/0006-a750-fix-fs-prefetch-ij-write-disable.patch",
-    "patches/native-metal/0008-refresh-recycled-video-surfaces.patch",
-    "patches/native-metal/0014-skip-ubwc-pool-zero-for-private-rt.patch",
-    "patches/native-metal/0022-air-cache-store.patch",
-    "patches/native-metal/0023-native-metal-main-tb710fu.patch",
-    "patches/native-metal/0024-raw-integer-vfd-conversion.patch",
-    "patches/native-metal/0025-cpu-profile-scope.patch",
-    "patches/native-metal/0026-batch-vertex-reads.patch",
-    "patches/native-metal/0027-a750-indexed-indirect-runs.patch",
-    "patches/native-metal/0028-account-for-inline-fb-loads.patch",
-    "patches/native-metal/0029-iosurface-empty-geom-recovery.patch",
-    "patches/native-metal/0030-a750-size-vsc-for-active-binning-mode.patch",
-    "patches/native-metal/0031-a750-allocate-vsc-on-demand.patch",
-    "patches/native-metal/0032-deduplicate-indirect-read-stages.patch",
-    "patches/native-metal/0033-reclaim-idle-small-buffers.patch",
-    "patches/native-metal/0034-share-live-shader-scratch.patch",
-    "patches/native-metal/0035-reclaim-shader-scratch-on-pressure.patch",
-    "patches/native-metal/0036-reuse-clean-indirect-state.patch",
-    "patches/native-metal/0037-a750-gmem-fusion-d32s8-ubwc-dead-store-and-ds-clear-seam.patch",
-    "patches/native-metal/0038-a750-flat-tls-per-draw-sds-dedup.patch",
-    "patches/native-metal/0040-objc-arena-vertex-va-async-upload-and-tex-dirty-masks.patch",
-    "patches/native-metal/0041-objc-async-readonly-shadow-sync-and-ws-offload.patch",
-    # 0042 superseded upstream in 7b8620c (nm_v2_is_ws_in_external_update + IOSurfaceIsInUse).
-    "patches/native-metal/0043-objc-prefault-iosurface-before-bo-import.patch",
-    "patches/native-metal/0044-objc-lockfree-nonpurgeable-buffer-contents.patch",
-    "patches/native-metal/0045-metal-plan-incremental-fused-gmem-budget.patch",
-    "patches/native-metal/0046-objc-small-buffer-view-pool-and-arc-hotpath.patch",
-    "patches/native-metal/0047-metal-plan-blit-byte-range-hazards-and-ro-ds-skip.patch",
-    "patches/native-metal/0048-a750-small-cp-memcpy-coalesce.patch",
-    "patches/native-metal/0049-fc-bounded-lru.patch",
-    "patches/native-metal/0050-clone-ubo-specialization.patch",
-    "patches/native-metal/0051-respect-readonly-blit-targets.patch",
-    "patches/native-metal/0052-host-mapped-linear-blits.patch",
-    "patches/native-metal/0053-bound-bc-blits-to-selected-mip.patch",
-    "patches/native-metal/0054-ws-iosurface-oom-reclaim-and-fallback.patch",
-    "patches/native-metal/0055-tb710fu-ubwc4-scanout-copy-on-promote.patch",
-    "patches/native-metal/0056-a750-restore-cs-tex-coherency-and-ubwc-reuse-flag-init.patch",
-    "patches/native-metal/0057-submit-diagnostics-opt-in.patch",
-    "patches/native-metal/0058-protected-iosurface-id-import.patch",
+    # 0001-0058 (without the ones the driver has superseded) merged onto the pin above in one
+    # change.  They stay in the directory as the record of each fix and as upstream writes them.
+    "patches/native-metal/0100-tb710fu-on-19d7e705.patch",
 )
 
 DEVICE_MESA_COMPILER_PATCHES = (
