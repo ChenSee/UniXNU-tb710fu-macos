@@ -1035,7 +1035,7 @@ index 54bd9d0..87b6d2d 100644
                                    const NmRenderPassBeginPayload &rp,
                                    const NmA740GmemTilePlan &plan,
 diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
-index 81ea117..1260903 100644
+index 81ea117..105aaa5 100644
 --- a/cpp/pm4-a740/src/ib_writer.cpp
 +++ b/cpp/pm4-a740/src/ib_writer.cpp
 @@ -1576,9 +1576,9 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
@@ -1050,17 +1050,18 @@ index 81ea117..1260903 100644
      if (cs_to_cs_buf) {
          if (log_fast_sync_enabled()) {
              record_fs_hist(src_stages, dst_stages, resource_hints, dirty_domains_, false, false, true);
-@@ -2940,3 +2940,25 @@ NmEmitStatus IbWriter::finish(SegmentedBatch &out) {
+@@ -2940,3 +2940,26 @@ NmEmitStatus IbWriter::finish(SegmentedBatch &out) {
  }
  
  } // namespace nm::pm4
 +
++// Forced on for every batch. The automatic mode only uses it for batches that need VSC anyway.
 +extern "C" int nm_pm4_a750_concurrent_binning_enabled(void) {
-+    return nm::pm4::a750_concurrent_bin_enabled() ? 1 : 0;
++    return nm::pm4::a750_concurrent_bin_mode() == 2 ? 1 : 0;
 +}
 +
 +extern "C" uint32_t nm_pm4_a750_vsc_bo_bytes(void) {
-+    return nm::pm4::a750_concurrent_bin_enabled()
++    return nm::pm4::a750_concurrent_bin_mode() != 0
 +        ? NM_A750_VSC_CB_MIN_BO_BYTES : NM_A750_VSC_SLOT_STRIDE;
 +}
 +
@@ -1122,7 +1123,7 @@ index 846f918..7f8c04e 100644
          const uint32_t want_z_u32 = static_cast<uint32_t>(want_z_mode);
          if (!lrz.last_z_mode_valid || lrz.last_z_mode != want_z_u32) {
 diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
-index c95db17..b8b39e0 100644
+index c95db17..1f2fb1f 100644
 --- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
 +++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
 @@ -15105,6 +15105,11 @@ void test_pr71_fastsync_a740_vsc_gate_and_etc2_astc() {
@@ -1137,15 +1138,16 @@ index c95db17..b8b39e0 100644
  
          NmA740VscPlan v8{}, v16{}, v32{};
          assert(plan_gmem_vsc_pipes(tp, v8, 8u * 1024u * 1024u));
-@@ -16046,6 +16051,28 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
+@@ -16046,6 +16051,29 @@ void test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence() {
      std::printf("PASS: test_vsc_binning_vs_only_earlypreamble_epilogue_and_fence\n");
  }
  
 +static void test_a750_vsc_scratch() {
 +    const char *env = std::getenv("NM_A750_CONCURRENT_BIN");
-+    const bool dual = env && *env && *env != '0';
++    const bool dual = !(env && env[0] == '0' && env[1] == '\0');
++    const bool forced = env && env[0] == '2' && env[1] == '\0';
 +    const size_t expected = (dual ? 2u : 1u) * NM_A750_VSC_SLOT_STRIDE;
-+    assert(bool(nm_pm4_a750_concurrent_binning_enabled()) == dual);
++    assert(bool(nm_pm4_a750_concurrent_binning_enabled()) == forced);
 +    assert(nm_pm4_a750_vsc_bo_bytes() == expected);
 +    std::vector<uint8_t> bytes(expected + 1u, 0x5au);
 +    assert(!nm_pm4_a750_init_vsc(nullptr, expected));
@@ -1166,7 +1168,7 @@ index c95db17..b8b39e0 100644
  int main(int argc, char **argv) {
      test_standalone_scanout();
      if (argc == 2 && !std::strcmp(argv[1], "--scanout-only")) return 0;
-@@ -16059,6 +16086,8 @@ int main(int argc, char **argv) {
+@@ -16059,6 +16087,8 @@ int main(int argc, char **argv) {
      const char *rd_layer8a = (argc >= 9) ? argv[8] : nullptr;
      const char *rd_fusion = (argc >= 10) ? argv[9] : nullptr;
      const char *rd_p01 = (argc >= 11) ? argv[10] : nullptr;
