@@ -1,0 +1,467 @@
+Subject: [PATCH] tb710fu: turn on the UFS WriteBooster runtime flags
+
+Origin-Commit: UniXNU/ShengUfs@6f269e02 (WriteBooster.h and its test, unchanged)
+Upstream-Ref: UniXNU/ShengUfs@8f7ea0f20edef952a62233275c2e1ac659f281e2
+
+Android turns WriteBooster on at every boot; this driver did not, so long
+writes went straight to TLC. Set fWriteBoosterEn, the flush during hibernate
+flag and the flush flag once at bring-up. Only runtime flags change: no
+descriptor, allocation or capacity is written. The queries use this pin's own
+bring-up helpers. Boot argument native-ufs-wb=0 turns it off.
+
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+index 3ec8840..e64de03 100644
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -46,6 +46,7 @@ extern "C" {
+ #include "TransferPoll.h"
+ #include "CompletionWait.h"
+ #include "SmmuTakeover.h"
++#include "WriteBooster.h"
+ 
+ static UfsRootDiagnostics gRootDiagnostic;
+ static bool gRootDiagnosticEnabled;
+@@ -1146,6 +1147,24 @@ static void hostEnableInterrupt (void)
+   native_ufs_irq_mode = 1;
+ }
+ 
++// Runtime-only WriteBooster flags (WriteBooster.h): no descriptor, allocation unit or capacity is ever written, and a device that
++// does not report a healthy shared buffer that preserves user space is left alone. Boot-arg native-ufs-wb=0 turns it off.
++extern "C" uint64_t native_ufs_wb_report[12] = {};
++static void hostConfigureWriteBooster (void)
++{
++  uint32_t wanted = 1;
++  PE_parse_boot_argn ("native-ufs-wb", &wanted, sizeof (wanted));
++  uint64_t *r = native_ufs_wb_report;
++  ufsWbConfigure (
++    r, wanted != 0U,
++    [] (uint8_t *dst, uint32_t cap, uint32_t *outLen) -> int { return hostQueryReadDesc (0x00, 0, dst, cap, outLen); },
++    [] (uint8_t idn, uint32_t *val) -> int { return hostQueryRead (0x03, idn, val); },
++    [] (uint8_t idn, uint32_t *val) -> int { return hostQueryRead (0x05, idn, val); },
++    [] (uint8_t idn) -> int { return hostQuerySetWbFlag (idn); });
++  printf ("NATIVE_UFS WriteBooster: state=%llu (2 on, 1 unsupported, 3 error, 4 off) units=%llu life=%llu flags=%llx->%llx error=%llx\n",
++          r[0], r[3], r[4], r[6], r[7], r[9]);
++}
++
+ // The request list on a write-combined page of its own (RootTransportLayout.h): every entry serves a slot, and region A's slots use
+ // entries 0..n-1. With 32 entries and region A's 16 slots, region B adds slots 16..31. Any refusal (allocation, address beyond the
+ // stream's bypass width or 32 bits without 64-bit addressing, mapping) keeps region A's list and entries 0, 2, ...
+@@ -1500,6 +1519,8 @@ static bool hostBringUp (const char **why)
+     if (hostScsi (0, tur, 6, false, 0, 200000, &scsi) == kIOReturnSuccess) {
+       gHost.ready = true;
+       hostEnableInterrupt ();
++      hostConfigureWriteBooster ();
++      if (gHost.poisoned) break;
+       return true;
+     }
+     if (gHost.poisoned) break;
+diff --git a/RootCommands.h b/RootCommands.h
+index cae692a..c4e4dee 100644
+--- a/RootCommands.h
++++ b/RootCommands.h
+@@ -786,6 +786,27 @@ static IOReturn hostQueryReadDesc (uint8_t idn, uint8_t index, void *dst, uint32
+   return status;
+ }
+ 
++// SET FLAG (opcode 0x06, query function 0x81) for the WriteBooster runtime flags 0x0e, 0x0f and 0x10 only. Slot 0, during bring-up.
++static IOReturn hostQuerySetWbFlag (uint8_t idn)
++{
++  if (idn != 0x0eU && idn != 0x0fU && idn != 0x10U) return kIOReturnBadArgument;
++  const UfsSlot slot = ufsSlot (0);
++  if (!hostClearUcd (slot)) return kIOReturnNotReady;
++  uint8_t *ucd = slot.ucd;
++  ucd[0] = 0x16;                      // QUERY REQUEST
++  ucd[3] = 1;
++  ucd[5] = 0x81;                      // standard write request
++  ucd[12] = 0x06;                     // SET FLAG
++  ucd[13] = idn;
++  uint32_t ocs = 0xf;
++  IOReturn status = hostSubmit (slot, 0, 0, 200000, &ocs);
++  if (status == kIOReturnSuccess) status = hostResponseHeader (slot, 0x36, 0, 1);
++  if (status != kIOReturnSuccess) return status;
++  const uint8_t *rsp = ucd + kRspOffset;
++  if (rsp[12] != 0x06 || rsp[13] != idn || rsp[14] || rsp[15]) return hostProtocolError (5);
++  return rsp[6] ? kIOReturnError : kIOReturnSuccess;
++}
++
+ // Runtime SCSI command strictly on W-LUN 0xC4 (RPMB): TEST UNIT READY (0x00), SECURITY PROTOCOL IN (0xA2), SECURITY PROTOCOL OUT (0xB5).
+ static IOReturn hostRpmbScsi (const uint8_t *cdb, uint32_t cdbLen, unsigned direction, void *buf, uint32_t bytes, uint32_t *scsiStatus)
+ {
+diff --git a/WriteBooster.h b/WriteBooster.h
+new file mode 100644
+index 0000000..b5e4b01
+--- /dev/null
++++ b/WriteBooster.h
+@@ -0,0 +1,190 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Standard UFS WriteBooster runtime-only flag enablement (JEDEC JESD220E/F).
++// Never mutates configuration descriptors, allocation units, capacity preservation,
++// write protection, or purge state. Only runtime flags 0x0e, 0x0f, 0x10 may be set
++// after validating shared preserve-user-space descriptor geometry and device health.
++#ifndef SHENG_UFS_WRITE_BOOSTER_H
++#define SHENG_UFS_WRITE_BOOSTER_H
++
++#include <stdint.h>
++
++static constexpr uint8_t kUfsWbFlagEnable = 0x0eU;
++static constexpr uint8_t kUfsWbFlagFlush = 0x0fU;
++static constexpr uint8_t kUfsWbFlagFlushHibernate = 0x10U;
++
++static constexpr uint8_t kUfsWbAttrAvailableSize = 0x1dU;
++static constexpr uint8_t kUfsWbAttrLifeTimeEst = 0x1eU;
++static constexpr uint8_t kUfsWbAttrCurrentSize = 0x1fU;
++
++static constexpr uint32_t kUfsWbFeatureBit = 0x100U;      // dExtendedUFSFeaturesSupport bit 8
++static constexpr uint32_t kUfsWbMinDeviceDescLen = 0x59U; // 89 bytes through dNumSharedWriteBoosterBufferAllocUnits
++
++// Status values stored in report[0]:
++//   0 = not run
++//   1 = skipped (unsupported / non-shared / non-preserve / unhealthy)
++//   2 = enabled and verified
++//   3 = transport or verification error (report[9] holds status)
++//   4 = disabled by boot-arg kill-switch
++enum : uint64_t {
++  kUfsWbStateNotRun = 0,
++  kUfsWbStateSkipped = 1,
++  kUfsWbStateEnabled = 2,
++  kUfsWbStateError = 3,
++  kUfsWbStateDisabled = 4,
++};
++
++struct UfsWbDescriptorInfo {
++  uint16_t specVersion = 0;
++  uint32_t features = 0;
++  uint8_t preserveUserSpace = 0;
++  uint8_t bufferType = 0;
++  uint32_t sharedAllocUnits = 0;
++};
++
++static inline bool ufsWbFlagAllowed (uint8_t idn)
++{
++  return idn == kUfsWbFlagEnable || idn == kUfsWbFlagFlush || idn == kUfsWbFlagFlushHibernate;
++}
++
++static inline uint32_t ufsWbBe32 (const uint8_t *p)
++{
++  return (uint32_t (p[0]) << 24) | (uint32_t (p[1]) << 16) | (uint32_t (p[2]) << 8) | p[3];
++}
++
++// Parse and validate a UFS Device Descriptor (IDN 0x00) for WriteBooster capability.
++// Returns true if the descriptor is structurally valid (length >= 0x59, IDN == 0, UFS >= 3.1 or 2.2).
++static inline bool ufsWbParseDeviceDesc (const uint8_t *desc, uint32_t length, UfsWbDescriptorInfo *out)
++{
++  if (!desc || !out || length < kUfsWbMinDeviceDescLen || length > 255U) return false;
++  if (desc[0] < kUfsWbMinDeviceDescLen || desc[0] > length || desc[1] != 0x00U) return false;
++  const uint16_t version = static_cast<uint16_t> ((uint32_t (desc[0x10]) << 8) | desc[0x11]);
++  if (version < 0x0310U && version != 0x0220U) return false;
++  out->specVersion = version;
++  out->features = ufsWbBe32 (desc + 0x4f);
++  out->preserveUserSpace = desc[0x53];
++  out->bufferType = desc[0x54];
++  out->sharedAllocUnits = ufsWbBe32 (desc + 0x55);
++  return true;
++}
++
++// Require shared buffer (type == 1), preserve-user-space enabled (preserve == 1), feature bit set, non-zero units.
++static inline bool ufsWbDescriptorEligible (const UfsWbDescriptorInfo &info)
++{
++  return (info.features & kUfsWbFeatureBit) != 0U &&
++         info.bufferType == 1U &&
++         info.preserveUserSpace == 1U &&
++         info.sharedAllocUnits != 0U;
++}
++
++// Health guard: lifetime estimate 1..10 (0x0b = end-of-life, 0 = unknown), available 0..10 (10% units),
++// current allocation <= configured shared allocation units.
++static inline bool ufsWbHealthValid (uint32_t life, uint32_t available, uint32_t current, uint32_t allocUnits)
++{
++  return life >= 1U && life < 0x0bU && available <= 10U && current <= allocUnits;
++}
++
++// Runtime-only WriteBooster configuration state machine.
++// Callbacks return 0 on success or a non-zero IOReturn/error code:
++//   readDeviceDesc(uint8_t *buf, uint32_t cap, uint32_t *outLen)
++//   readAttr(uint8_t idn, uint32_t *val)
++//   readFlag(uint8_t idn, uint32_t *val)
++//   setFlag(uint8_t idn)
++// Report layout (12 x uint64_t):
++//   [0] state (kUfsWbState*), [1] features, [2] bufferType, [3] sharedAllocUnits,
++//   [4] life, [5] available, [6] flagsBeforeMask, [7] flagsAfterMask,
++//   [8] flagsSetCount, [9] lastError, [10] currentAllocUnits, [11] preserveUserSpace.
++template <class ReadDesc, class ReadAttr, class ReadFlag, class SetFlag>
++static void ufsWbConfigure (uint64_t report[12], bool enabledByConfig,
++                            ReadDesc readDeviceDesc, ReadAttr readAttr, ReadFlag readFlag, SetFlag setFlag)
++{
++  if (!report || report[0] != kUfsWbStateNotRun) return;
++  if (!enabledByConfig) {
++    report[0] = kUfsWbStateDisabled;
++    return;
++  }
++  report[0] = kUfsWbStateSkipped;
++  uint8_t desc[255] = {};
++  uint32_t descLen = 0;
++  int status = readDeviceDesc (desc, sizeof (desc), &descLen);
++  if (status != 0) {
++    report[0] = kUfsWbStateError;
++    report[9] = static_cast<uint32_t> (status);
++    return;
++  }
++  UfsWbDescriptorInfo info;
++  if (!ufsWbParseDeviceDesc (desc, descLen, &info)) {
++    report[0] = kUfsWbStateSkipped;
++    return;
++  }
++  report[1] = info.features;
++  report[2] = info.bufferType;
++  report[3] = info.sharedAllocUnits;
++  report[11] = info.preserveUserSpace;
++  if (!ufsWbDescriptorEligible (info)) {
++    report[0] = kUfsWbStateSkipped;
++    return;
++  }
++  uint32_t life = 0, available = 0, current = 0;
++  status = readAttr (kUfsWbAttrLifeTimeEst, &life);
++  if (status == 0) status = readAttr (kUfsWbAttrAvailableSize, &available);
++  if (status == 0) status = readAttr (kUfsWbAttrCurrentSize, &current);
++  report[4] = life;
++  report[5] = available;
++  report[10] = current;
++  if (status != 0) {
++    report[0] = kUfsWbStateError;
++    report[9] = static_cast<uint32_t> (status);
++    return;
++  }
++  if (!ufsWbHealthValid (life, available, current, info.sharedAllocUnits)) {
++    report[0] = kUfsWbStateSkipped;
++    return;
++  }
++  uint32_t flags[3] = { 0, 0, 0 };
++  report[6] = 0;
++  for (unsigned i = 0; i < 3; ++i) {
++    status = readFlag (static_cast<uint8_t> (kUfsWbFlagEnable + i), &flags[i]);
++    if (status != 0 || flags[i] > 1U) {
++      report[0] = kUfsWbStateError;
++      report[9] = status != 0 ? static_cast<uint32_t> (status) : 0xe00002bcU;
++      return;
++    }
++    if (flags[i]) report[6] |= (1ULL << i);
++  }
++  report[7] = report[6];
++  // Follow Linux enable -> flush-during-hibernate -> explicit-flush ordering.
++  // Existing true flags are preserved; no CLEAR_FLAG or WRITE_DESCRIPTOR is ever emitted.
++  static constexpr unsigned kOrder[3] = { 0, 2, 1 };
++  for (unsigned n = 0; n < 3; ++n) {
++    const unsigned i = kOrder[n];
++    if (flags[i]) continue;
++    const uint8_t idn = static_cast<uint8_t> (kUfsWbFlagEnable + i);
++    if (!ufsWbFlagAllowed (idn)) {
++      report[0] = kUfsWbStateError;
++      report[9] = 0xe00002c2U;
++      return;
++    }
++    status = setFlag (idn);
++    if (status == 0) {
++      report[8]++;
++      status = readFlag (idn, &flags[i]);
++    }
++    if (status != 0 || flags[i] != 1U) {
++      report[0] = kUfsWbStateError;
++      report[9] = status != 0 ? static_cast<uint32_t> (status) : 0xe00002bcU;
++      return;
++    }
++    report[7] |= (1ULL << i);
++  }
++  // A disabled buffer may report 0 before enable; re-read current allocation size after enable.
++  status = readAttr (kUfsWbAttrCurrentSize, &current);
++  report[10] = current;
++  if (status != 0 || current == 0U || current > info.sharedAllocUnits) {
++    report[0] = kUfsWbStateError;
++    report[9] = status != 0 ? static_cast<uint32_t> (status) : 0xe00002bcU;
++    return;
++  }
++  report[0] = kUfsWbStateEnabled;
++}
++
++#endif
+diff --git a/tests/WriteBooster.cpp b/tests/WriteBooster.cpp
+new file mode 100644
+index 0000000..6991f13
+--- /dev/null
++++ b/tests/WriteBooster.cpp
+@@ -0,0 +1,176 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Host unit tests for runtime-only UFS WriteBooster descriptor validation, health guards, and flag sequencing.
++#include "../WriteBooster.h"
++#include <cassert>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++static std::vector<uint8_t> makeDeviceDesc (uint16_t spec, uint32_t features, uint8_t preserve, uint8_t type, uint32_t units)
++{
++  std::vector<uint8_t> d (0x59, 0);
++  d[0] = 0x59;
++  d[1] = 0x00;
++  d[0x10] = static_cast<uint8_t> (spec >> 8);
++  d[0x11] = static_cast<uint8_t> (spec & 0xff);
++  d[0x4f] = static_cast<uint8_t> (features >> 24);
++  d[0x50] = static_cast<uint8_t> (features >> 16);
++  d[0x51] = static_cast<uint8_t> (features >> 8);
++  d[0x52] = static_cast<uint8_t> (features);
++  d[0x53] = preserve;
++  d[0x54] = type;
++  d[0x55] = static_cast<uint8_t> (units >> 24);
++  d[0x56] = static_cast<uint8_t> (units >> 16);
++  d[0x57] = static_cast<uint8_t> (units >> 8);
++  d[0x58] = static_cast<uint8_t> (units);
++  return d;
++}
++
++int main ()
++{
++  // Flag whitelist: strictly runtime flags 0x0e, 0x0f, 0x10.
++  for (unsigned idn = 0; idn < 256; ++idn) {
++    const bool expected = (idn == 0x0e || idn == 0x0f || idn == 0x10);
++    assert (ufsWbFlagAllowed (static_cast<uint8_t> (idn)) == expected);
++  }
++
++  // Descriptor parsing & eligibility.
++  {
++    auto d = makeDeviceDesc (0x0400, 0x100, 1, 1, 512);
++    UfsWbDescriptorInfo info;
++    assert (ufsWbParseDeviceDesc (d.data (), static_cast<uint32_t> (d.size ()), &info));
++    assert (info.specVersion == 0x0400 && info.features == 0x100 && info.preserveUserSpace == 1 &&
++            info.bufferType == 1 && info.sharedAllocUnits == 512);
++    assert (ufsWbDescriptorEligible (info));
++
++    // UFS 2.2 also supported; UFS 3.0 rejected.
++    auto d22 = makeDeviceDesc (0x0220, 0x100, 1, 1, 64);
++    assert (ufsWbParseDeviceDesc (d22.data (), static_cast<uint32_t> (d22.size ()), &info));
++    auto d30 = makeDeviceDesc (0x0300, 0x100, 1, 1, 64);
++    assert (!ufsWbParseDeviceDesc (d30.data (), static_cast<uint32_t> (d30.size ()), &info));
++
++    // Short descriptor or wrong IDN rejected.
++    assert (!ufsWbParseDeviceDesc (d.data (), 0x58, &info));
++    auto badIdn = d;
++    badIdn[1] = 0x01;
++    assert (!ufsWbParseDeviceDesc (badIdn.data (), static_cast<uint32_t> (badIdn.size ()), &info));
++
++    // Non-shared or non-preserve or zero-unit or missing feature bit is ineligible.
++    for (auto &bad : {
++      makeDeviceDesc (0x0400, 0x000, 1, 1, 512), // feature bit missing
++      makeDeviceDesc (0x0400, 0x100, 0, 1, 512), // preserveUserSpace != 1
++      makeDeviceDesc (0x0400, 0x100, 1, 0, 512), // dedicated LU buffer != shared (1)
++      makeDeviceDesc (0x0400, 0x100, 1, 1, 0),   // zero alloc units
++    }) {
++      assert (ufsWbParseDeviceDesc (bad.data (), static_cast<uint32_t> (bad.size ()), &info));
++      assert (!ufsWbDescriptorEligible (info));
++    }
++  }
++
++  // Health validation.
++  assert (ufsWbHealthValid (1, 10, 512, 512));
++  assert (ufsWbHealthValid (10, 0, 0, 512));
++  assert (!ufsWbHealthValid (0, 10, 512, 512));    // unknown life
++  assert (!ufsWbHealthValid (0x0b, 10, 512, 512)); // end-of-life
++  assert (!ufsWbHealthValid (5, 11, 512, 512));    // available > 10
++  assert (!ufsWbHealthValid (5, 10, 513, 512));    // current > allocUnits
++
++  // Boot-arg kill-switch skips all queries cleanly.
++  {
++    uint64_t report[12] = {};
++    unsigned calls = 0;
++    ufsWbConfigure (
++      report, false,
++      [&] (uint8_t *, uint32_t, uint32_t *) { ++calls; return 0; },
++      [&] (uint8_t, uint32_t *) { ++calls; return 0; },
++      [&] (uint8_t, uint32_t *) { ++calls; return 0; },
++      [&] (uint8_t) { ++calls; return 0; });
++    assert (report[0] == kUfsWbStateDisabled && calls == 0);
++  }
++
++  // Full enable flow: verifies Linux ordering (0x0e -> 0x10 -> 0x0f), flag readback, and post-enable size re-read.
++  {
++    auto desc = makeDeviceDesc (0x0400, 0x100, 1, 1, 256);
++    uint32_t flags[3] = { 0, 0, 0 };
++    uint32_t current = 0;
++    std::vector<uint8_t> setOrder;
++    uint64_t report[12] = {};
++    ufsWbConfigure (
++      report, true,
++      [&] (uint8_t *dst, uint32_t cap, uint32_t *len) {
++        assert (cap >= desc.size ());
++        memcpy (dst, desc.data (), desc.size ());
++        *len = static_cast<uint32_t> (desc.size ());
++        return 0;
++      },
++      [&] (uint8_t idn, uint32_t *val) {
++        if (idn == kUfsWbAttrLifeTimeEst) *val = 2;
++        else if (idn == kUfsWbAttrAvailableSize) *val = 10;
++        else if (idn == kUfsWbAttrCurrentSize) *val = current;
++        else assert (false);
++        return 0;
++      },
++      [&] (uint8_t idn, uint32_t *val) {
++        assert (ufsWbFlagAllowed (idn));
++        *val = flags[idn - kUfsWbFlagEnable];
++        return 0;
++      },
++      [&] (uint8_t idn) {
++        assert (ufsWbFlagAllowed (idn));
++        setOrder.push_back (idn);
++        flags[idn - kUfsWbFlagEnable] = 1;
++        if (idn == kUfsWbFlagEnable) current = 256; // buffer becomes active on enable
++        return 0;
++      });
++    assert (report[0] == kUfsWbStateEnabled);
++    assert (setOrder == (std::vector<uint8_t> { 0x0e, 0x10, 0x0f }));
++    assert (report[6] == 0 && report[7] == 7 && report[8] == 3 && report[10] == 256 && report[11] == 1);
++  }
++
++  // Already-enabled flags are preserved without redundant SET_FLAG calls.
++  {
++    auto desc = makeDeviceDesc (0x0310, 0x100, 1, 1, 128);
++    uint32_t flags[3] = { 1, 0, 1 };
++    std::vector<uint8_t> setOrder;
++    uint64_t report[12] = {};
++    ufsWbConfigure (
++      report, true,
++      [&] (uint8_t *dst, uint32_t, uint32_t *len) { memcpy (dst, desc.data (), desc.size ()); *len = static_cast<uint32_t> (desc.size ()); return 0; },
++      [&] (uint8_t idn, uint32_t *val) { *val = (idn == kUfsWbAttrCurrentSize) ? 128 : 3; return 0; },
++      [&] (uint8_t idn, uint32_t *val) { *val = flags[idn - kUfsWbFlagEnable]; return 0; },
++      [&] (uint8_t idn) { setOrder.push_back (idn); flags[idn - kUfsWbFlagEnable] = 1; return 0; });
++    assert (report[0] == kUfsWbStateEnabled);
++    assert (setOrder == (std::vector<uint8_t> { 0x0f }));
++    assert (report[6] == 0x5 && report[7] == 0x7 && report[8] == 1);
++  }
++
++  // Unhealthy lifetime (0x0b) skips without setting any flag.
++  {
++    auto desc = makeDeviceDesc (0x0400, 0x100, 1, 1, 256);
++    unsigned sets = 0;
++    uint64_t report[12] = {};
++    ufsWbConfigure (
++      report, true,
++      [&] (uint8_t *dst, uint32_t, uint32_t *len) { memcpy (dst, desc.data (), desc.size ()); *len = static_cast<uint32_t> (desc.size ()); return 0; },
++      [&] (uint8_t idn, uint32_t *val) { *val = (idn == kUfsWbAttrLifeTimeEst) ? 0x0b : 5; return 0; },
++      [&] (uint8_t, uint32_t *val) { *val = 0; return 0; },
++      [&] (uint8_t) { ++sets; return 0; });
++    assert (report[0] == kUfsWbStateSkipped && sets == 0);
++  }
++
++  // Flag readback mismatch reports error cleanly.
++  {
++    auto desc = makeDeviceDesc (0x0400, 0x100, 1, 1, 256);
++    uint64_t report[12] = {};
++    ufsWbConfigure (
++      report, true,
++      [&] (uint8_t *dst, uint32_t, uint32_t *len) { memcpy (dst, desc.data (), desc.size ()); *len = static_cast<uint32_t> (desc.size ()); return 0; },
++      [&] (uint8_t idn, uint32_t *val) { *val = (idn == kUfsWbAttrCurrentSize) ? 256 : 2; return 0; },
++      [&] (uint8_t, uint32_t *val) { *val = 0; return 0; }, // stays 0 even after SET_FLAG
++      [&] (uint8_t) { return 0; });
++    assert (report[0] == kUfsWbStateError && report[8] == 1);
++  }
++
++  puts ("PASS: WriteBooster descriptor validation, health guards, flag whitelist, enable ordering, and boot-arg kill-switch");
++  return 0;
++}

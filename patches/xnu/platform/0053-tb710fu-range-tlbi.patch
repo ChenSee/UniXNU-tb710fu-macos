@@ -1,0 +1,142 @@
+Subject: [PATCH] arm64: use range TLB invalidation when the CPU has FEAT_TLBIRANGE
+
+Without it a range of up to 256 pages costs one broadcast TLBI per page and a
+longer one drops the whole ASID. The VM also cannot clear refmod bits in bulk.
+Enable XNU's own range code and select it at run time from ID_AA64ISAR0_EL1.TLB,
+so a CPU without the feature keeps the old path. The instructions are written as
+SYS encodings because the bcm2837 target architecture is older than ARMv8.4.
+Boot argument range-tlbi=0 turns it off.
+
+Origin: runtime guard after jerry-2009/UNIXNU_elden (H19 Oryon port)
+
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index ba881f6..ef9376b 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -601,6 +601,10 @@ MARK_AS_PMAP_DATA SIMPLE_LOCK_DECLARE(asid_lock, 0);
+ SECURITY_READ_ONLY_LATE(uint32_t) pmap_max_asids = 0;
+ SECURITY_READ_ONLY_LATE(uint16_t) asid_chunk_size = 0;
+ SECURITY_READ_ONLY_LATE(__static_testable bitmap_t*) asid_bitmap;
++#if __ARM_RANGE_TLBI__
++/* FEAT_TLBIRANGE present and not turned off by the boot argument range-tlbi=0. */
++SECURITY_READ_ONLY_LATE(static bool) pmap_range_tlbi = false;
++#endif /* __ARM_RANGE_TLBI__ */
+ #if !HAS_16BIT_ASID
+ SECURITY_READ_ONLY_LATE(int) pmap_asid_plru = 1;
+ static bitmap_t asid_plru_bitmap[BITMAP_LEN(MAX_HW_ASIDS)] MARK_AS_PMAP_DATA;
+@@ -2464,6 +2468,11 @@ pmap_bootstrap(
+ 	virtual_space_end = VM_MAX_KERNEL_ADDRESS;
+ 
+ 	bitmap_full(&asid_bitmap[0], pmap_max_asids);
++#if __ARM_RANGE_TLBI__
++	uint32_t range_tlbi = 1;
++	(void)PE_parse_boot_argn("range-tlbi", &range_tlbi, sizeof(range_tlbi));
++	pmap_range_tlbi = range_tlbi && ((__builtin_arm_rsr64("ID_AA64ISAR0_EL1") >> 56) & 0xf) >= 2;
++#endif /* __ARM_RANGE_TLBI__ */
+ #if !HAS_16BIT_ASID
+ 	bitmap_full(&asid_plru_bitmap[0], MAX_HW_ASIDS);
+ 	// Clear the highest-order bit, which corresponds to MAX_HW_ASIDS + 1
+@@ -4887,7 +4896,7 @@ pmap_switch_internal(
+ 		 * with the incoming pmap's nested region.  However, the ARMv8 ARM is not crystal clear
+ 		 * on whether such a global/inactive-nonglobal overlap is acceptable, so we may need
+ 		 * to consider additional invalidation here in the future. */
+-		if ((npages_prev >= ARM64_TLB_RANGE_MIN_PAGES) && (npages_prev <= ARM64_TLB_RANGE_MAX_PAGES)) {
++		if (pmap_range_tlbi && (npages_prev >= ARM64_TLB_RANGE_MIN_PAGES) && (npages_prev <= ARM64_TLB_RANGE_MAX_PAGES)) {
+ 			flush_core_tlb_allrange_async(generate_rtlbi_param((ppnum_t)npages_prev, 0, last_nested_region_addr, page_shift_prev));
+ 		} else {
+ 			/*
+@@ -7875,6 +7884,9 @@ pmap_clear_refmod_range_options(
+ 	unsigned int options __unused)
+ {
+ #if __ARM_RANGE_TLBI__
++	if (!pmap_range_tlbi) {
++		return false;
++	}
+ 	unsigned int    bits;
+ 	bits = pmap_clear_refmod_mask_to_modified_bits(mask);
+ 	phys_attribute_clear_range(pmap, start, end, bits, options);
+@@ -10749,7 +10761,12 @@ flush_mmu_tlb_region_asid_async(
+ 
+ 	asid = pmap->hw_asid;
+ 
+-	if (npages > ARM64_FULL_TLB_FLUSH_THRESHOLD) {
++#if __ARM_RANGE_TLBI__
++	const size_t full_flush_threshold = pmap_range_tlbi ? ARM64_FULL_TLB_FLUSH_THRESHOLD : 256;
++#else
++	const size_t full_flush_threshold = ARM64_FULL_TLB_FLUSH_THRESHOLD;
++#endif
++	if (npages > full_flush_threshold) {
+ 		boolean_t       flush_all = FALSE;
+ 
+ 		if ((asid == 0) || (pmap->type == PMAP_TYPE_NESTED)) {
+@@ -10763,7 +10780,7 @@ flush_mmu_tlb_region_asid_async(
+ 		return;
+ 	}
+ #if __ARM_RANGE_TLBI__
+-	if (npages > ARM64_RANGE_TLB_FLUSH_THRESHOLD) {
++	if (pmap_range_tlbi && npages > ARM64_RANGE_TLB_FLUSH_THRESHOLD) {
+ 		/**
+ 		 * Note that casting npages to 32 bits here is always safe thanks to
+ 		 * the ARM64_FULL_TLB_FLUSH_THRESHOLD check above.
+diff --git a/osfmk/arm64/tlb.h b/osfmk/arm64/tlb.h
+index c0154ab..1c674d2 100644
+--- a/osfmk/arm64/tlb.h
++++ b/osfmk/arm64/tlb.h
+@@ -397,7 +397,7 @@ flush_mmu_tlb_range_async(uint64_t val, bool last_level_only, bool strong __unus
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
+-			asm volatile ("tlbi rvale1is, %0" : : "r"(val));
++			asm volatile ("sys #0, c8, c2, #5, %0" : : "r"(val)); /* tlbi rvale1is */
+ 		}
+ 	} else {
+ #if HAS_FEAT_XS
+@@ -406,7 +406,7 @@ flush_mmu_tlb_range_async(uint64_t val, bool last_level_only, bool strong __unus
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
+-			asm volatile ("tlbi rvae1is, %0" : : "r"(val));
++			asm volatile ("sys #0, c8, c2, #1, %0" : : "r"(val)); /* tlbi rvae1is */
+ 		}
+ 	}
+ }
+@@ -431,7 +431,7 @@ flush_mmu_tlb_allrange_async(uint64_t val, bool last_level_only, bool strong __u
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
+-			asm volatile ("tlbi rvaale1is, %0" : : "r"(val));
++			asm volatile ("sys #0, c8, c2, #7, %0" : : "r"(val)); /* tlbi rvaale1is */
+ 		}
+ 	} else {
+ #if HAS_FEAT_XS
+@@ -440,7 +440,7 @@ flush_mmu_tlb_allrange_async(uint64_t val, bool last_level_only, bool strong __u
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
+-			asm volatile ("tlbi rvaae1is, %0" : : "r"(val));
++			asm volatile ("sys #0, c8, c2, #3, %0" : : "r"(val)); /* tlbi rvaae1is */
+ 		}
+ 	}
+ }
+@@ -461,7 +461,7 @@ flush_core_tlb_allrange_async(uint64_t val)
+ #if HAS_FEAT_XS
+ 	asm volatile ("tlbi rvaae1nxs, %0" : : "r"(val));
+ #else
+-	asm volatile ("tlbi rvaae1, %0" : : "r"(val));
++	asm volatile ("sys #0, c8, c6, #3, %0" : : "r"(val)); /* tlbi rvaae1 */
+ #endif /* HAS_FEAT_XS */
+ }
+ 
+diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
+index c168dda..1d4c678 100644
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -17,6 +17,8 @@
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
+ #define __ARM64_PMAP_SUBPAGE_L1__ 1
++/* Compiled in; pmap.c uses it only when ID_AA64ISAR0_EL1.TLB reports FEAT_TLBIRANGE. */
++#define __ARM_RANGE_TLBI__        1
+ /*
+  * TB710FU is an SM8650Q-AB arm64 target.  The architectural AES, PMULL,
+  * SHA1, and SHA256 instructions execute successfully on all six cores, but

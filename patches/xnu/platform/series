@@ -40,3 +40,6 @@
 0050-tb710fu-edge-focal-prime-isolation.patch
 0051-tb710fu-release-fastpath-trims.patch
 0047-tb710fu-locationd-state-deadlock.patch
+0052-tb710fu-user-ssbs-default.patch
+0053-tb710fu-range-tlbi.patch
+0054-tb710fu-strip-development-tracking.patch

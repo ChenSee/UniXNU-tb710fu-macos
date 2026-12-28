@@ -7,6 +7,6 @@ This layer holds TB710FU macOS desktop experience, memory/scheduler policy, plat
 - **Gate**: Only modify when `dev-gate1-clean-boot` is satisfied.
 
 ## Categories
-- **Memory & Scheduler Policy**: `0013`, `0018`, `0019`, `0020`, `0023`, `0027`, `0030` (depends on `0023` in `sched_clutch.c`), `0035`, `0036`, `0037`.
+- **Memory & Scheduler Policy**: `0013`, `0018`, `0019`, `0020`, `0023`, `0027`, `0030` (depends on `0023` in `sched_clutch.c`), `0035`, `0036`, `0037`, `0052` (user SSBS), `0053` (range TLBI), `0054` (no development tracking).
 - **Platform Services & Sleep**: `0010`, `0015`, `0016`, `0017`, `0022`, `0025`, `0026`, `0028`, `0034`.
 - **Code-Signing & Security Semantics**: `0012`, `0021`, `0031`, `0032`, `0033` (audit against upstream UniXNU boot-args/hooks before adding new relaxations).

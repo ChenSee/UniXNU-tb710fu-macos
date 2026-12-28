@@ -29,6 +29,7 @@ PATCHES = (
     # stay a one-shot attempt, so that a failed boot always returns to Android on slot a.
     ROOT / 'patches/ufs/0020-tb710fu-prdt-match-translation-granule.patch',
     ROOT / 'patches/ufs/0021-tb710fu-drain-pipelined-reads-on-remap.patch',
+    ROOT / 'patches/ufs/0022-tb710fu-write-booster.patch',
 )
 
 
@@ -76,6 +77,7 @@ def run_host_tests(stage, output_dir, patches=PATCHES):
         ('SmmuTakeover', '', []),
         ('RootCommands', '', []),
         ('RootCommands', '-16k', ['-DXNU_ARM64_16K_PAGES=1']),
+        ('WriteBooster', '', []),
     ):
         source = stage / 'tests' / f'{name}.cpp'
         name += suffix
