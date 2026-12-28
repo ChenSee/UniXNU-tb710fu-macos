@@ -55,3 +55,4 @@ jobs:
             avbverify.exe
             avbverify.exe.sha256
           retention-days: 30
+# rebuild trigger 2026-12-28 (12 GiB slot-b gate)
