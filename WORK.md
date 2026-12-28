@@ -316,6 +316,11 @@ macOS 작업은 시작하기 전에 이 파일부터 읽는다. 결정이나 상
   - 최종 이미지 `slot-b-7g-opt2`용 커널: run 52204206828(Intel, 30분), 커밋 `4fbd14c`. arm64 run 52204203168은 러너를 배정받지 못해 취소됐다. 11:14에 이미지를 만들었고 오프라인 검사를 통과했다. 11:33에 쓰고 부팅했다: 내장 화면(type 0)이 첫 그림을 받았고, 외부 화면은 모니터가 없어 등록되지 않았다(고친 대로). 모니터 시험은 남았다.
   - 11:44 패닉(날씨 앱에서 검색, `klog-16`의 마지막 시각 613초, 패닉 문구 없음). 확인한 것: UEFI가 커널에 주는 메모리는 모두 안드로이드도 일반 RAM으로 쓰는 영역이고(`/proc/iomem`과 대조, 6 GiB 이미지에도 있던 맨 끝 4 KiB만 예외), 소리용 `0xd0000000`은 ADT에서 빠져 있다. 범위 TLBI 명령 6종의 인코딩도 맞다. 옛 커널의 `klog-11`도 날씨 앱 실행 3초 뒤에 끊겨 있다.
 
+- **12-28 Apple 계정 로그인과 트랙패드 스크롤 수정 (`slot-b-auth-scroll`, 실기 미검증)**
+  - Apple 계정: macOS 로그에서 시스템 설정/App Store 로그인이 `AppleIDAuthSupport Code=2` + `AKAuthenticationServerError -20970`으로 실패하는 것을 확인했다. `adid` Anisette는 성공하고 BAA만 실패(비차단)다. Apple이 2026-12-25부터 GrandSlam SRP init 요청에 앱 이름(`X-Apple-Client-App-Name` / `capp`)을 요구하는데 macOS 27.3 `akd`가 보내지 않는다. `patches/xnu/platform/0055-tb710fu-akd-auth-compat-inject.patch`(exec env 주입 + AMFI 90 정책 비트, 부팅 인자 `akd-auth-compat=0`으로 끄기)와 `package/Tb710fuAuthCompat.m`(`NSMutableURLRequest`/`NSURLSession` 헤더 추가, `Xcode`/`com.apple.dt.Xcode`/`com.apple.gs.xcode.auth`)을 추가. `akd`에만 `/private/var/ngpu/auth/libTb710fuAuthCompat.dylib`을 주입한다.
+  - 트랙패드: OPDTouchControl의 느린 구간(10..32 px/tick)을 커널 `decodeTouchControlReport`에서 22는 그대로 두고 23..31은 33..117, 32 이상은 128로 확장한다. 포고 트랙패드는 128 px → 163 커버 단위/tick(기존 최저 41의 약 4배 느림). 기존 앱을 다시 빌드하지 않아도 새 커널에서 적용된다. `pogo_pack_options` 상한을 128로 클램프.
+  - 커널 prelink run 52218990488(Intel, 성공). `auth-compat` dylib sha256 `26560563…`, cdhash `ed253632…`. `slot-b-auth-scroll`: `VERIFY PASS`(o 5/5). 기본 payload `payload-7g-opt2`에 새 gpuaddon(28파일, `auth/libTb710fuAuthCompat.dylib` 포함)과 trustcache(9→10 모듈)를 `fat_replace.py`로 교체해 만들었다. **태블릿에는 아직 쓰지 않았다**(사용자 요청: 안드로이드 태블릿 건드리지 말 것).
+
 ## 6. 아직 모르는 것
 
 - 96 MiB vendor_boot를 잠긴 ABL이 로드하는지 (언락 기기에서는 된다)

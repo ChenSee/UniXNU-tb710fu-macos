@@ -22,6 +22,7 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 |---|---|---|
 | `slot-b-7g-opt-nodp` | 새 UEFI, 새 커널(run 52200490070, 4999572), GPU addon(run 52196302311), 아래 최적화 전부, 충전 제한 80 %, RAM 확장, 외부 화면 끔(`tb710fu-dp=0`) | 화면·로그인 실기 확인. **`opt2`에 문제가 있으면 먼저 이걸로 되돌린다** |
 | `slot-b-7g-opt2` | 위 + 고친 USB-C 화면(`tb710fu-dp=2`) | **지금 설치됨**(2026-12-28 11:33). 최종 이미지. 내장 화면 정상(로그), 외부 모니터는 미확인 |
+| `slot-b-auth-scroll` | `opt2` + Apple Account 앱 이름 헤더 호환(`akd`에 `auth/libTb710fuAuthCompat.dylib` 주입, cdhash trustcache 추가) + 트랙패드/포고 최저 스크롤 4배 완화 (커널 run 52218990488, 2026-12-28 13:18) | **아직 안 씀.** `VERIFY PASS`, 실기 미검증 |
 | `slot-b-7g-opt` | 위와 같으나 USB-C 화면 수정 전 | **쓰지 않는다.** 부팅은 되지만 화면이 초록 사각형에서 멈춘다 |
 | `slot-b-6g-hw` | 옛 커널·옛 UEFI, RAM 6 GiB, 소리·센서·Bluetooth | 실기 확인. 새 커널 자체가 문제면 이걸로 되돌린다 |
 | `slot-b-6g-gpu-auto`, `-tp`, `-x4` | 그 이전 단계 | 실기 확인 |
@@ -89,7 +90,7 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 | macOS 밝기 조절 | 됨 | 원본 설정만으로는 슬라이더가 없었다. `vmm-hide`에 corebrightnessd를 넣어 해결 |
 | 전·후면 카메라 | macOS에 장치로 보임 | 화면이 나오는지는 미확인 |
 | 하드웨어 동영상(Iris33), USB 3.0 OTG, 펜, PlayCover | 미확인 | 동영상 펌웨어 `vpu33_4v.mbn`도 빠져 있어 넣었다(드라이버가 읽음, 재생 미확인) |
-| App Store | 미확인 | 스토어 설정은 받아 온다. Apple 계정 인증 때 기기 인증서(BAA) 단계는 매번 실패하지만 macOS는 무시하고 진행한다. 로그인 결과는 사용자가 확인해야 한다 |
+| App Store / Apple 계정 | 원인 확인, 수정 이미지 준비 | 시스템 설정·App Store 로그인/계정 생성이 `AKAuthenticationServerError -20970`으로 실패. Apple이 2026-12-25부터 GrandSlam SRP init에 앱 이름 헤더를 요구하는데 macOS 27.3 `akd`가 보내지 않는다. `slot-b-auth-scroll`에 `akd` 주입 호환 dylib과 커널 패치를 넣었다(실기 미검증). 계정 생성은 웹/아이폰에서 가능 |
 | 소리 | 스피커 재생됨 | 앰프 설정 `aw88461_tb710fu.bin`과 플러그인이 addon에 빠져 있었다. 플러그인은 한 번 수동 복사(할 일 5). 마이크는 장치로 보이나 녹음 미확인 |
 | 자동 밝기, 방향 센서 | 됨 | `sensors.pack`과 부팅 인자 `tb710fu-als=1`이 빠져 있었다. **화면 자동 회전은 안 됨**: OPDTouchControl 앱(`tools/tb710fu-touch-suite`)이 필요 |
 | Bluetooth | 켜짐 | `bluetoothd`가 `kern.hv_vmm_present`를 보고 `APPLE_VIRTUAL`로 떨어졌다. `vmm-hide`에 `bluetoothd`를 넣어 해결. 기기 연결은 미확인 |
@@ -169,7 +170,7 @@ JXA 함정: NSInteger는 문자열로 온다(`Number()` 필요). 구조체를 �
 8. **날씨·사진 앱에서 커널 패닉 (가장 급함).** 2026-12-28 11:44 `slot-b-7g-opt2`에서 날씨 앱의 검색을 누르자 재부팅됐다. 2026-12-25에는 옛 커널(RAM 6 GiB, 최적화 없음)에서도 날씨 앱을 연 지 3초 만에 저절로 재부팅됐고(`klog-11`), 사진 앱에서도 한 번 그랬다. 그래서 새 최적화나 RAM 확장이 원인일 가능성은 낮다(같은 원인인지는 미확인). 저장된 로그에는 패닉 문구가 없다. **잡는 방법:** USB를 PC에 꽂고 `tools/locked/usb_log.py`를 켠 채로 날씨 앱에서 검색한다. 패닉이 나면 커널이 멈춘 채 USB로 문구를 내보내므로(0014) 강제로 끄지 말고 기다린다. `probe_bands.py --panic-text`는 `probe_klog.py`와 같은 빈 공간을 써서 함께 못 넣는다.
 9. **로그인 화면에서 audiomxd가 쉬지 않고 재접속**해 CPU를 쓴다. 로그인하면 멈춘다.
 10. 저장 공간 확장: `unixnu`(100 GiB)는 userdata(114.7 GiB) 바로 뒤에 있다. userdata 끝을 잘라 두 번째 파티션으로 만들고 드라이버가 추가 디스크로 보여 주는 방법이면 macOS를 유지할 수 있다(미착수).
-11. 화면 자동 회전(OPDTouchControl), 마이크 녹음, 동영상 디코드, 카메라 화면, Bluetooth 기기 연결, App Store 로그인 확인.
+11. 화면 자동 회전(OPDTouchControl), 마이크 녹음, 동영상 디코드, 카메라 화면, Bluetooth 기기 연결, `slot-b-auth-scroll` 실기 확인(Apple 계정 로그인과 최저 트랙패드 스크롤).
 12. 개인 백업: SMB 서버가 다시 연결되면 한다.
 
 해 봤는데 안 된 것: 백그라운드 분석 서비스 끄기(SIP가 막음).
