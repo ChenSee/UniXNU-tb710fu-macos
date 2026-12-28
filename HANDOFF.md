@@ -22,7 +22,8 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 |---|---|---|
 | `slot-b-7g-opt-nodp` | 새 UEFI, 새 커널(run 52200490070, 4999572), GPU addon(run 52196302311), 아래 최적화 전부, 충전 제한 80 %, RAM 확장, 외부 화면 끔(`tb710fu-dp=0`) | 화면·로그인 실기 확인. **`opt2`에 문제가 있으면 먼저 이걸로 되돌린다** |
 | `slot-b-7g-opt2` | 위 + 고친 USB-C 화면(`tb710fu-dp=2`) | **지금 설치됨**(2026-12-28 11:33). 최종 이미지. 내장 화면 정상(로그), 외부 모니터는 미확인 |
-| `slot-b-auth-scroll` | `opt2` + Apple Account 앱 이름 헤더 호환(`akd`에 `auth/libTb710fuAuthCompat.dylib` 주입, cdhash trustcache 추가) + 트랙패드/포고 최저 스크롤 4배 완화 (커널 run 52218990488, 2026-12-28 13:18) | **아직 안 씀.** `VERIFY PASS`, 실기 미검증 |
+| `slot-b-auth-scroll-gesture` | `opt2` + Apple Account 앱 이름 헤더 호환(`akd`에 `auth/libTb710fuAuthCompat.dylib` 주입, cdhash trustcache 추가) + 트랙패드/포고 최저 스크롤 4배 완화 + 3손가락 스와이프/핀치 오인 수정 (커널 run 52226379312, 2026-12-28 13:45) | **아직 안 씀.** `VERIFY PASS`, 호스트 테스트 통과, 실기 미검증. **이걸 쓴다** |
+| `slot-b-auth-scroll` | 위와 같으나 3손가락 수정 전 | 쓰지 않는다(`-gesture`로 대체) |
 | `slot-b-7g-opt` | 위와 같으나 USB-C 화면 수정 전 | **쓰지 않는다.** 부팅은 되지만 화면이 초록 사각형에서 멈춘다 |
 | `slot-b-6g-hw` | 옛 커널·옛 UEFI, RAM 6 GiB, 소리·센서·Bluetooth | 실기 확인. 새 커널 자체가 문제면 이걸로 되돌린다 |
 | `slot-b-6g-gpu-auto`, `-tp`, `-x4` | 그 이전 단계 | 실기 확인 |
@@ -170,7 +171,7 @@ JXA 함정: NSInteger는 문자열로 온다(`Number()` 필요). 구조체를 �
 8. **날씨·사진 앱에서 커널 패닉 (가장 급함).** 2026-12-28 11:44 `slot-b-7g-opt2`에서 날씨 앱의 검색을 누르자 재부팅됐다. 2026-12-25에는 옛 커널(RAM 6 GiB, 최적화 없음)에서도 날씨 앱을 연 지 3초 만에 저절로 재부팅됐고(`klog-11`), 사진 앱에서도 한 번 그랬다. 그래서 새 최적화나 RAM 확장이 원인일 가능성은 낮다(같은 원인인지는 미확인). 저장된 로그에는 패닉 문구가 없다. **잡는 방법:** USB를 PC에 꽂고 `tools/locked/usb_log.py`를 켠 채로 날씨 앱에서 검색한다. 패닉이 나면 커널이 멈춘 채 USB로 문구를 내보내므로(0014) 강제로 끄지 말고 기다린다. `probe_bands.py --panic-text`는 `probe_klog.py`와 같은 빈 공간을 써서 함께 못 넣는다.
 9. **로그인 화면에서 audiomxd가 쉬지 않고 재접속**해 CPU를 쓴다. 로그인하면 멈춘다.
 10. 저장 공간 확장: `unixnu`(100 GiB)는 userdata(114.7 GiB) 바로 뒤에 있다. userdata 끝을 잘라 두 번째 파티션으로 만들고 드라이버가 추가 디스크로 보여 주는 방법이면 macOS를 유지할 수 있다(미착수).
-11. 화면 자동 회전(OPDTouchControl), 마이크 녹음, 동영상 디코드, 카메라 화면, Bluetooth 기기 연결, `slot-b-auth-scroll` 실기 확인(Apple 계정 로그인과 최저 트랙패드 스크롤).
+11. 화면 자동 회전(OPDTouchControl), 마이크 녹음, 동영상 디코드, 카메라 화면, Bluetooth 기기 연결, `slot-b-auth-scroll-gesture` 실기 확인(Apple 계정 로그인, 최저 트랙패드 스크롤, 3손가락 스와이프).
 12. 개인 백업: SMB 서버가 다시 연결되면 한다.
 
 해 봤는데 안 된 것: 백그라운드 분석 서비스 끄기(SIP가 막음).
