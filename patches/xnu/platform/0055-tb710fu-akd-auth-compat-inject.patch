@@ -69,7 +69,16 @@ Subject: [PATCH] tb710fu: inject the akd Apple Account compatibility dylib on ma
  		error = E2BIG;
 --- a/security/mac_base.c
 +++ b/security/mac_base.c
-@@ -1616,6 +1616,35 @@
+@@ -106,6 +106,8 @@
+ #endif
+ 
+ #include <libkern/section_keywords.h>
++#include <sys/codesign.h>
++#include <pexpert/pexpert.h>
+ 
+ /*
+  * define MB_DEBUG to display run-time debugging information
+@@ -1614,6 +1616,35 @@
  	}
  
  done:
