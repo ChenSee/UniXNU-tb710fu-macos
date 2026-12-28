@@ -343,6 +343,16 @@ inline uint8_t computeCtrlChecksum(const uint8_t buf[kTouchCtrlReportLen]) {
     return x;
 }
 
+// Widen the slow half of the legacy 10..32 px range in the kernel: the slowest
+// system/OPDTouchControl setting (32 px) becomes 128 px. Values above 48 are
+// already widened, and the default 22 px and the fast end stay unchanged.
+inline uint8_t expandScrollStepForKernel(uint8_t stepPx) {
+    if (stepPx <= 22u) return stepPx;
+    if (stepPx > 48u) return stepPx > 128u ? 128u : stepPx;
+    if (stepPx >= 32u) return 128u;
+    return static_cast<uint8_t>(22u + (static_cast<uint32_t>(stepPx - 22u) * 106u + 5u) / 10u);
+}
+
 #ifndef KERNEL
 // Convert macOS `com.apple.trackpad.scaling` (0.0 .. 3.0, default ~0.6875) to Q4 gain [6..40] (0.375x .. 2.5x).
 inline uint8_t macosTrackingScaleToGainQ4(double scaling) {
@@ -424,7 +434,7 @@ inline void encodeTouchControlReport(
     out[5] = encodeGainQ4(cfg);
     int32_t sp = cfg.scrollStepPx;
     if (sp < 8) sp = 8;
-    if (sp > 48) sp = 48;
+    if (sp > 128) sp = 128;
     out[6] = static_cast<uint8_t>(sp);
 
     int32_t em = cfg.edgeMarginPx;
@@ -530,8 +540,8 @@ inline bool decodeTouchControlReport(
 
         uint8_t sp = in[6];
         if (sp < 8u) sp = 8u;
-        if (sp > 48u) sp = 48u;
-        out.cfg.scrollStepPx = static_cast<int32_t>(sp);
+        if (sp > 128u) sp = 128u;
+        out.cfg.scrollStepPx = static_cast<int32_t>(expandScrollStepForKernel(sp));
 
         uint8_t em = in[7];
         if (em > 64u) em = 64u;

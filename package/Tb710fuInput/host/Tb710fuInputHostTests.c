@@ -1575,6 +1575,10 @@ static void test_pogo_scroll_speed(void)
     const int8_t id[] = {1, 2, 3};
     int32_t x[] = {1000, 1200, 1400}, y[] = {1000, 1000, 1000};
     struct tb710fu_pogo_delta d;
+    CHECK_EQ(pogo_pack_options(0, 0, 22) >> 24, 28u);
+    CHECK_EQ(pogo_pack_options(0, 0, 32) >> 24, 41u);
+    CHECK_EQ(pogo_pack_options(0, 0, 128) >> 24, 163u);
+    CHECK_EQ(pogo_pack_options(0, 0, 200) >> 24, 163u);
     (void)pogo_motion_step(&pad, 2, id, x, y, 0, 0);
     y[0] -= 28; y[1] -= 28;
     CHECK(pogo_motion_step(&pad, 2, id, x, y, 0, 0).wheel == 1);

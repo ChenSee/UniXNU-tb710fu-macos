@@ -16,7 +16,9 @@ enum {
 // One snapshot: flags [7:0], swipe threshold [23:8], cover units per tick [31:24].
 static inline uint32_t pogo_pack_options(uint8_t flags, uint16_t swipeThreshold, uint8_t scrollStepPx)
 {
-    // The touch control protocol supplies 8..48 px. Its default 22 px is 28 cover units.
+    // The touch control protocol supplies 8..128 px. Its default 22 px is 28 cover
+    // units; 128 px is 163 units, fitting the top-field byte.
+    if (scrollStepPx > 128u) scrollStepPx = 128u;
     const uint32_t step = (28u * scrollStepPx + 11u) / 22u;
     return flags | ((uint32_t)swipeThreshold << 8) | (step << 24);
 }
