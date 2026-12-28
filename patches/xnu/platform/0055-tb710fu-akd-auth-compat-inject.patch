@@ -1,0 +1,107 @@
+Subject: [PATCH] tb710fu: inject the akd Apple Account compatibility dylib on macOS 27.3
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6905,6 +6905,64 @@
+ 	}
+ #endif
+ 
++#if XNU_TARGET_OS_OSX
++	/*
++	 * TB710FU: Apple GrandSlam rejects SRP init requests without a client app
++	 * identity (-20970). Insert a narrow compatibility dylib into akd only so
++	 * its Apple authentication requests name the calling app.
++	 * Boot argument akd-auth-compat=0 disables the rule.
++	 */
++	{
++		static const char kAuthArg[] __attribute__((section("__DATA_CONST,__const"))) = "akd-auth-compat";
++		static const char kAuthPath[] __attribute__((section("__DATA_CONST,__const"))) =
++		    "/System/Library/PrivateFrameworks/AuthKit.framework/Versions/A/Support/akd";
++		static const char kAuthInsert[] __attribute__((section("__DATA_CONST,__const"))) =
++		    "DYLD_INSERT_LIBRARIES=/private/var/ngpu/auth/libTb710fuAuthCompat.dylib";
++		static int auth_compat_enabled = -1;
++		const char *exec_path = imgp->ip_strings + strlen(EXECUTABLE_KEY);
++		if (strcmp(exec_path, kAuthPath) == 0) {
++			int enabled = __atomic_load_n(&auth_compat_enabled, __ATOMIC_RELAXED);
++			if (enabled < 0) {
++				int v = 1;
++				PE_parse_boot_argn(kAuthArg, &v, sizeof(v));
++				enabled = (v != 0) ? 1 : 0;
++				__atomic_store_n(&auth_compat_enabled, enabled, __ATOMIC_RELAXED);
++			}
++			if (enabled != 0) {
++				const char *want_insert = kAuthInsert;
++				const size_t key_len = sizeof("DYLD_INSERT_LIBRARIES=") - 1;
++				bool has_insert = false;
++				for (const char *cur = imgp->ip_endargv; cur < imgp->ip_strendp;) {
++					size_t slen = strlen(cur);
++					if (strncmp(cur, want_insert, key_len) == 0) {
++						has_insert = true;
++						break;
++					}
++					cur += slen + 1;
++				}
++				vnode_t dvp = NULLVP;
++				if (!has_insert &&
++				    vnode_lookup(want_insert + key_len, 0, &dvp, imgp->ip_vfs_context) == 0) {
++					bool is_reg = vnode_isreg(dvp);
++					vnode_put(dvp);
++					if (is_reg) {
++						error = exec_add_user_string(imgp, CAST_USER_ADDR_T(want_insert), UIO_SYSSPACE, TRUE);
++						if (error) {
++							goto bad;
++						}
++						if (imgp->ip_argspace < new_ptr_size) {
++							error = E2BIG;
++							goto bad;
++						}
++						imgp->ip_argspace -= new_ptr_size;
++						imgp->ip_envc++;
++					}
++				}
++			}
++		}
++	}
++#endif
++
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -1616,6 +1616,35 @@
+ 	}
+ 
+ done:
++	if (error == 0 && uap->call == 90 && strcmp(target, "AMFI") == 0 && p != NULL) {
++		/* TB710FU: let dyld insert the akd compatibility dylib into the platform binary. */
++		struct cs_blob *blob = csproc_get_blob(p);
++		const char *csid = blob != NULL ? csblob_get_identity(blob) : NULL;
++		if (blob != NULL && csblob_get_platform_binary(blob) && csid != NULL &&
++		    strcmp(csid, "com.apple.akd") == 0) {
++			static int auth_compat_enabled = -1;
++			int enabled = __atomic_load_n(&auth_compat_enabled, __ATOMIC_RELAXED);
++			if (enabled < 0) {
++				int v = 1;
++				PE_parse_boot_argn("akd-auth-compat", &v, sizeof(v));
++				enabled = (v != 0) ? 1 : 0;
++				__atomic_store_n(&auth_compat_enabled, enabled, __ATOMIC_RELAXED);
++			}
++			if (enabled != 0) {
++				struct {
++					uint64_t in_flags;
++					user_addr_t out_ptr;
++				} req = {0};
++				uint64_t flags = 0;
++				if (copyin(uap->arg, &req, sizeof(req)) == 0 &&
++				    req.out_ptr != USER_ADDR_NULL &&
++				    copyin(req.out_ptr, &flags, sizeof(flags)) == 0) {
++					flags |= 0xbfULL;
++					(void)copyout(&flags, req.out_ptr, sizeof(flags));
++				}
++			}
++		}
++	}
+ 	return error;
+ }
+ 

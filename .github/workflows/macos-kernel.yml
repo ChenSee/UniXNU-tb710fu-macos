@@ -260,6 +260,9 @@ jobs:
       - name: Build TB710FU CoreAudio HAL speaker plugin
         if: (inputs.stage == 'prelink' || inputs.stage == 'ufs-integrated') && hashFiles('scripts/build-tb710fu-audio-hal.py') != ''
         run: python3 scripts/build-tb710fu-audio-hal.py .work/artifacts/audio-hal arm64e-apple-macos15.0
+      - name: Build the akd Apple Account compatibility dylib
+        if: inputs.stage == 'prelink' || inputs.stage == 'ufs-integrated'
+        run: python3 scripts/build-tb710fu-auth-compat.py .work/artifacts/auth-compat
       - name: Save the verified macOS kernelcache input
         if: success() && (inputs.stage == 'prelink' || inputs.stage == 'ufs-integrated') && steps.restore-kernelcache.outputs.cache-hit != 'true'
         continue-on-error: true
