@@ -1,5 +1,6 @@
 name: queue-probe
 on:
+  push:
   workflow_dispatch:
 jobs:
   probe:
