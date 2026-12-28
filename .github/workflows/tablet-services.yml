@@ -3,7 +3,7 @@ name: Tablet services
 on:
   workflow_dispatch:
   push:
-    paths: [tools/tb710fu-controls/power-mode.c, tools/macos/install-services.sh, .github/workflows/tablet-services.yml]
+    paths: [tools/tb710fu-controls/power-mode.c, tools/macos/install-services.sh, tools/tb710fu-charge-limit.sh, .github/workflows/tablet-services.yml]
 permissions:
   contents: read
 jobs:
@@ -25,8 +25,9 @@ jobs:
           xcrun clang -arch arm64 -mmacosx-version-min=26.0 -Wall -Wextra -Werror -O2 -fblocks -framework IOKit \
             -framework CoreFoundation tools/tb710fu-controls/power-mode.c -o "$o/tb710fu-power-mode"
           codesign -s - -f "$o/tb710fu-power-mode"; codesign -v "$o/tb710fu-power-mode"; file "$o/tb710fu-power-mode"
-          cp tools/macos/install-services.sh tools/tb710fu-audiomxd-guard.sh "$o/"
-          cp tools/tb710fu-controls/com.tb710fu.power-mode.plist tools/org.unixnu.audiomxd-guard.plist "$o/"
+          cp tools/macos/install-services.sh tools/tb710fu-audiomxd-guard.sh tools/tb710fu-charge-limit.sh "$o/"
+          bash tests/test_charge_limit_sync.sh
+          cp tools/tb710fu-controls/com.tb710fu.{power-mode,charge-limit}.plist tools/org.unixnu.audiomxd-guard.plist "$o/"
           plutil -lint "$o"/*.plist; for f in "$o"/*.sh; do bash -n "$f"; done; chmod +x "$o"/*.sh
           (cd "$o" && shasum -a 256 tb710fu-power-mode ./*.sh ./*.plist > SHA256SUMS)
           tar -cf tb710fu-services.tar "$o"
