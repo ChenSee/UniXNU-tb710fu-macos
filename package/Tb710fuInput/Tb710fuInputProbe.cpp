@@ -341,7 +341,10 @@ uint32_t pogo_options(const opd2515_touch::GestureConfig &c)
     }
     if (c.enableFourFingerHoriz || c.enableThreeFingerDrag) v |= POGO_FOUR_X;
     if (c.enableFourFingerVert || c.enableThreeFingerDrag) v |= POGO_FOUR_Y;
-    return pogo_pack_options(v, (uint16_t)c.threeSwipeThreshPx, (uint8_t)c.scrollStepPx);
+    // The cover's pad units are coarser than screen pixels: 3/4 of the screen
+    // 150 px threshold makes a normal 3-finger swipe fire without a long drag.
+    const uint16_t swipe = (uint16_t)(((uint32_t)c.threeSwipeThreshPx * 3u) / 4u);
+    return pogo_pack_options(v, swipe, (uint8_t)c.scrollStepPx);
 }
 
 uint32_t gTouchResume;

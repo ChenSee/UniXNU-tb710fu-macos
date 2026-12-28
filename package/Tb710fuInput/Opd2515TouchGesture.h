@@ -661,6 +661,7 @@ struct TouchGestureEngine {
     int32_t  twoStartSpan;
     int32_t  twoPinchAnchorSpan;
     bool     twoPinchActive;
+    uint8_t  twoStableFrames;
     uint32_t lastTwoTapUpMs;
     int32_t  lastTwoTapUpX;
     int32_t  lastTwoTapUpY;
@@ -725,6 +726,7 @@ inline void resetGestureSession(TouchGestureEngine &g) {
     g.dragLockPending = false;
     g.pulseButton = 0;
     g.twoPinchActive = false;
+    g.twoStableFrames = 0u;
     g.threeActive = false;
     g.threeDragging = false;
     g.threeFired = false;
@@ -1449,6 +1451,7 @@ inline GestureOutput processGestureFrame(
         g.startedAtBottom = (count == 1u && cy >= (logMaxY - g.cfg.bottomEdgePx));
         g.startedAtRightEdge = (count == 2u && cx >= (logMaxX - 180));
         g.twoPinchActive = false;
+        g.twoStableFrames = (count == 2u) ? 1u : 0u;
         if (count == 2u && pxs && pys) {
             g.twoStartSpan = iabs32(pxs[1] - pxs[0]) + iabs32(pys[1] - pys[0]);
             g.twoPinchAnchorSpan = g.twoStartSpan;
@@ -1518,6 +1521,7 @@ inline GestureOutput processGestureFrame(
                 }
             }
         } else if (count == 2u) {
+            if (g.twoStableFrames < 255u) g.twoStableFrames++;
             // Item 8: Two-finger swipe from right edge -> Notification Center
             if (g.cfg.enableRightEdgeNotif && g.startedAtRightEdge && !g.gestureFired &&
                 totalDx <= -150 && iabs32(totalDx) * 2 > iabs32(totalDy) * 3) {
@@ -1540,7 +1544,10 @@ inline GestureOutput processGestureFrame(
             if (!g.gestureFired && g.cfg.enableTwoFingerPinch && pxs && pys) {
                 const int32_t span = iabs32(pxs[1] - pxs[0]) + iabs32(pys[1] - pys[0]);
                 const int32_t spanDelta = span - g.twoStartSpan;
-                if (!g.twoPinchActive && iabs32(spanDelta) >= 95 && iabs32(spanDelta) > tr) {
+                // Wait for two stable follow-up frames before treating two early contacts
+                // as a pinch: a 3-finger swipe can report its first two fingers first.
+                if (!g.twoPinchActive && g.twoStableFrames >= 3u &&
+                    iabs32(spanDelta) >= 95 && iabs32(spanDelta) > tr) {
                     g.twoPinchActive = true;
                     g.twoPinchAnchorSpan = g.twoStartSpan;
                     g.velScrollX = g.velScrollY = 0;
@@ -1643,7 +1650,8 @@ inline GestureOutput processGestureFrame(
             g.velHistCount = 0;
             g.twoPinchActive = false;
         }
-        if (count == 2u && g.prevFingers == 1u) {
+        if (count == 2u && g.prevFingers == 1u && !paused) {
+            g.twoStableFrames = 1u;
             g.startCx = cx;
             g.startCy = cy;
             g.maxTravel = 0;
@@ -1653,6 +1661,8 @@ inline GestureOutput processGestureFrame(
                 g.twoStartSpan = iabs32(pxs[1] - pxs[0]) + iabs32(pys[1] - pys[0]);
                 g.twoPinchAnchorSpan = g.twoStartSpan;
             }
+        } else if (paused || count != 2u) {
+            g.twoStableFrames = 0u;
         }
     }
 
@@ -1741,6 +1751,7 @@ inline GestureOutput processGestureFrame(
         g.gestureFired = false;
         g.motionUnlocked = false;
         g.twoPinchActive = false;
+        g.twoStableFrames = 0u;
     }
 
     g.prevFingers = static_cast<uint8_t>(count);

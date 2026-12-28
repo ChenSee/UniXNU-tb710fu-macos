@@ -1527,6 +1527,7 @@ static void test_pogo_gestures(void)
     CHECK(!STEP(2).zoom);
     (void)STEP(0);
     (void)STEP(2);
+    (void)STEP(2); // one stable follow-up frame; the next one may start a pinch
     x[0] -= 55; x[1] += 55;
     d = STEP(2);
     CHECK(d.zoom == 1 && d.claimed && !d.wheel && !d.pan);
@@ -1621,6 +1622,39 @@ static void test_pogo_scroll_speed(void)
 #undef SCROLL
 }
 
+static void test_pogo_three_finger_stability(void)
+{
+    struct tb710fu_pogo_motion pad = {0};
+    struct tb710fu_pogo_delta d;
+    const int8_t id[] = {1, 2, 3};
+    int32_t x[] = {1000, 1400, 1800}, y[] = {1000, 1040, 980};
+    const uint32_t opt = pogo_pack_options(POGO_PINCH | POGO_THREE_X | POGO_THREE_Y, 112, 22);
+
+    // A one-frame contact drop in the middle of a 3-finger swipe must not abort it.
+    (void)pogo_motion_step(&pad, 3, id, x, y, opt, 0);
+    for (unsigned i = 0; i < 3; ++i) x[i] -= 40;
+    (void)pogo_motion_step(&pad, 3, id, x, y, opt, 0);
+    d = pogo_motion_step(&pad, 2, id, x, y, opt, 0);
+    CHECK(d.claimed && !d.zoom && pad.mode == POGO_UNDECIDED);
+    for (unsigned i = 0; i < 3; ++i) x[i] -= 120;
+    d = pogo_motion_step(&pad, 3, id, x, y, opt, 0);
+    CHECK(d.swipeX == -1 && !d.swipeY && !d.zoom && !d.wheel && !d.pan);
+
+    // Two contacts moving apart for one frame must not pinch if the third finger arrives.
+    pogo_motion_reset(&pad);
+    x[0] = 1000; x[1] = 1400; x[2] = 1800;
+    y[0] = 1000; y[1] = 1040; y[2] = 980;
+    (void)pogo_motion_step(&pad, 2, id, x, y, opt, 0);
+    x[0] -= 55; x[1] += 55;
+    d = pogo_motion_step(&pad, 2, id, x, y, opt, 0);
+    CHECK(d.claimed && !d.zoom);
+    d = pogo_motion_step(&pad, 3, id, x, y, opt, 0);
+    CHECK(!d.zoom && pad.mode == POGO_UNDECIDED && pad.count == 3);
+    for (unsigned i = 0; i < 3; ++i) x[i] -= 112;
+    d = pogo_motion_step(&pad, 3, id, x, y, opt, 0);
+    CHECK(d.swipeX == -1 && !d.zoom);
+}
+
 int main(void)
 {
     test_backlight_panel();
@@ -1631,6 +1665,7 @@ int main(void)
     test_hid();
     test_pogo_gestures();
     test_pogo_scroll_speed();
+    test_pogo_three_finger_stability();
     test_input_bootargs();
     test_spmi_and_keys();
     test_firmware();

@@ -30,6 +30,7 @@ struct tb710fu_pogo_motion {
     int32_t scrollStep;
     int32_t tapX[2], tapY[2];
     int8_t firstId, remainingId;
+    uint8_t stable, dropFrames;
 };
 
 struct tb710fu_pogo_delta {
@@ -52,6 +53,7 @@ static inline void pogo_motion_reset(struct tb710fu_pogo_motion *s)
     s->mode = POGO_UNDECIDED;
     s->remX = s->remY = 0;
     s->remainingId = -1;
+    s->stable = s->dropFrames = 0;
 }
 
 // Coordinates are unsigned 16-bit on the wire. IDs can arrive in any order.
@@ -76,7 +78,18 @@ static inline struct tb710fu_pogo_delta pogo_motion_step(
         return out;
     }
     if (s->mode == POGO_UNTIL_UP) return out;
-    if (n < s->count || (physicalClick && n >= 2)) {
+    if (n < s->count) {
+        // One contact of a 3/4-finger gesture can drop for a frame or two.
+        if (s->mode == POGO_UNDECIDED && s->count >= 3u && n == s->count - 1u &&
+            s->dropFrames < 2u) {
+            s->dropFrames++;
+            out.claimed = 1;
+            return out;
+        }
+        s->mode = POGO_UNTIL_UP;
+        return out;
+    }
+    if (physicalClick && n >= 2) {
         s->mode = POGO_UNTIL_UP;
         return out;
     }
@@ -110,6 +123,8 @@ static inline struct tb710fu_pogo_delta pogo_motion_step(
         s->lastX = s->baseX = cx;
         s->lastY = s->baseY = cy;
         s->span = span;
+        s->dropFrames = 0;
+        s->stable = 1u;
         if (n == 2) {
             s->firstId = id[0];
             s->remainingId = -1;
@@ -129,6 +144,8 @@ static inline struct tb710fu_pogo_delta pogo_motion_step(
         out.claimed = 1;
         return out;
     }
+    s->dropFrames = 0;
+    if (s->stable < 255u) s->stable++;
     const int32_t tx = cx - s->baseX, ty = cy - s->baseY;
     const int32_t ax = pogo_abs(tx), ay = pogo_abs(ty);
     const int32_t travel = ax > ay ? ax : ay;
@@ -158,6 +175,11 @@ static inline struct tb710fu_pogo_delta pogo_motion_step(
         if ((options & POGO_PINCH) && pogo_abs(spread) > travel) {
             if (pogo_abs(spread) < 95) {
                 out.claimed = out.claimed || travel >= 28;
+                return out;
+            }
+            // Do not turn the first two contacts of a 3-finger swipe into a pinch.
+            if (s->stable < 3u) {
+                out.claimed = 1;
                 return out;
             }
             s->mode = POGO_ZOOMING;
