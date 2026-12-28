@@ -2469,12 +2469,12 @@ void dpWorker(void *, wait_result_t) {
     unsigned autoRetries = 0;
     unsigned autoWaitTicks = 0;
 
-    // The external framebuffer needs the panel's: it asks to be tried again (1) until that has started.
+    // The external framebuffer is registered at the first monitor, and asks to be tried again (1) until the panel shows a picture.
     bool wantAttach = gDpMode == 2 && &tb710fu_ext_display_attach;
 
     for (;;) {
         dpTakeAltState();
-        if (wantAttach) {
+        if (wantAttach && tb710fu_dp_is_ready()) {
             const int rc = tb710fu_ext_display_attach();
             wantAttach = rc > 0;
             if (rc <= 0) {

@@ -45,7 +45,9 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 - **12-27에 만든 `slot-b-6g-pl367`·`-dp`는 쓰면 안 된다**(2026-12-28에 지움). 새 커널은 16 KiB 페이지라 물리·가상 주소가 32 MiB 단위로 맞아야 하는데, 지금 쓰는 UEFI의 DarwinBoot(5243c68)는 2 MiB 단위로만 맞춘다. 부팅하면 커널로 넘어간 직후 멈춘다. `VERIFY PASS`는 서명만 보므로 이것을 못 잡았다. 이제 `build_image.sh`가 `check_align.py`로 거부한다.
 - 짝이 맞는 UEFI: 브랜치 `locked-bl-uefi32`(우리 펌웨어 그대로, DarwinBoot만 65b337aa)의 `uefi-lzma.yml` → `tools/locked/make_carrier.sh FIRMWARE_DIR uefi32` → `CARRIER=$PRIV/tools/carrier-uefi32/boot-carrier.img build_image.sh …`. 옛 4 KiB 커널도 이 UEFI로 부팅할 수 있는 정렬이다.
 - 부팅 인자를 원본 pl367에 맞췄다: `serial=3 debug=0x14e diag=1 vm_compression_limit=…`를 빼고 `kc-segment-release=1`(약 40 MiB 회수), `kern.maxvnodes=98304`. `log=1`은 우리 디스크 로그라서 남긴다.
-- **다음에 쓸 이미지** `slot-b-7g-opt`: 커널 run 52200490070(4999572, arm64 러너), GPU addon run 52196302311, 새 UEFI, 위 최적화 전부, 충전 제한 80 %, 외부 화면(`tb710fu-dp=2`), RAM 약 7.1 GiB. `ALIGN CHECK`·`FAT CHECK`·`VERIFY PASS`이고, 새 코드와 인자가 이미지에 들어 있는 것까지 확인했다. **실기 부팅은 아직 안 했다.** 커널로 넘어가기 직전 오른쪽 아래 초록 사각형이 보여야 한다. 안 되면 `slot-b-6g-hw`로 돌아간다. `slot-b-6g-pl367b-dp`는 최적화와 7.1 GiB가 없는 비교용으로만 남겼다(부팅 안 해 봄).
+- **지금 설치된 이미지** `slot-b-7g-opt-nodp`(2026-12-28 10:39): 커널 run 52200490070(4999572), GPU addon run 52196302311, 새 UEFI, 위 최적화 전부, 충전 제한 80 %, RAM 약 7.1 GiB 설정, 외부 화면 끔(`tb710fu-dp=0`). **실기에서 화면이 나온다.** 로그로 확인: GPU 시작, `SMMU walk coherent=1 mair-llcc=1 range-tlb=1`, WriteBooster `state=2`(켜짐), 내장 화면 첫 그림. 아직 안 본 것: `hw.memsize`, 속도, 충전 제한, 오래 쓸 때의 안정성.
+- `slot-b-7g-opt`(`tb710fu-dp=2`)는 **쓰지 않는다**: macOS는 부팅되지만 화면이 초록 사각형에서 멈춘다. 연결 안 된 외부 화면이 내장 화면의 첫 그림보다 먼저 등록돼, WindowServer가 그것을 골랐다. 이제 내장 화면이 첫 그림을 받고 모니터 링크가 된 뒤에만 등록한다(실기 미확인). 이 수정이 든 커널로 통합 이미지를 다시 만든다.
+- macOS가 떠 있으면 PC에 USB 직렬 포트(`USB\VID_1209&PID_0001`)가 생기고 커널 로그가 나온다. 화면이 안 나와도 이것으로 원인을 볼 수 있다.
 - RAM 약 7.1 GiB: 비공개 ADT `adt-tb19-7g`(`dram-base` 0x80000000, `dram-size` 0x980000000), 커널 0044, 그리고 `unixnu.toml` 명령줄의 `outside-bs=0 outside-splash-tail=0`. 뒤의 둘은 DarwinBoot가 읽으므로 **`EXTRA_ARGS`에 넣으면 아무 효과가 없다.** 12-25의 6.3 GiB 시도(옛 커널, 이 인자 없음)는 멈췄으므로 이 이미지에서 가장 위험한 부분이다.
 - `slot-b-6g-dim`: 밝기가 끝없이 내려가던 문제를 고친 이미지. `VERIFY PASS`, 아직 쓰지 않음. 먼저 개인 백업을 한다.
 

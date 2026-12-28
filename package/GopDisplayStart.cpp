@@ -783,11 +783,16 @@ extern "C" void native_tb710fu_gop_display_start(void)
     resources->release();
 }
 
-/* Registers the display for the USB-C monitor, unplugged. The DisplayPort worker calls this on its own thread.
- * 0: registered, 1: the panel's display has not started yet, below 0: it cannot be registered. */
+extern "C" volatile uint32_t tb710fu_panel_swap_seen;
+
+/* Registers the display for the USB-C monitor. The DisplayPort worker calls this on its own thread once a monitor's link is up.
+ * WindowServer took an unplugged external display that was there at boot for its first one and never set up the panel
+ * (hardware, 2026-12-28), so the panel must have shown a picture first.
+ * 0: registered, 1: the panel has not shown anything yet, below 0: it cannot be registered. */
 extern "C" int tb710fu_ext_display_attach(void)
 {
-    if (!__atomic_load_n(&gPanelDisplayReady, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_load_n(&gPanelDisplayReady, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&tb710fu_panel_swap_seen, __ATOMIC_ACQUIRE)) {
         return 1;
     }
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
