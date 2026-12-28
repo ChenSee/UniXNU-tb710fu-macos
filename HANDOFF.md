@@ -13,32 +13,40 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 
 ### 브랜치 `locked-bl-pl367` (2026-12-27, 실기 미확인)
 
-원본 `dev`(fec02b4, pl367)를 합쳤다: X4 3.3 GHz, UFS 읽기 경로, 스케줄러·유휴 전력, GPU 클럭. 커널(run 52190609844)과 GPU addon(run 52112249283)은 CI를 통과했고, 태블릿에서는 아직 부팅하지 않았다. 할 일 2·3은 이 브랜치에서 이어 간다.
+원본 `dev`(fec02b4, pl367)를 합쳤다: X4 3.3 GHz, UFS 읽기 경로, 스케줄러·유휴 전력, GPU 클럭. 지금 커널(run 52200490070)과 GPU addon(run 52196302311)은 CI를 통과했고, 태블릿에서는 아직 부팅하지 않았다. 할 일 2·3은 이 브랜치에서 이어 간다.
 
 - 원본과 다르게 둔 것: 0019(슬롯 b를 0x7F로 표시)는 뺐다. 두 손가락 끌기, 밝기 하한, 오디오 마운트 로그는 우리 것을 유지했다. 우리 0023의 X4 마스크는 원본 0039·0048·0050으로 바꿨다. `uefi-lzma.yml`과 `tools/ci_firmware.py`는 지웠다(원본이 unixnu-tb710uefi로 옮김. `locked-bl` 기록에 있음).
-- 첫 이미지는 지금의 6 GiB 메모리 창으로 만든다. 7.14 GiB는 그다음에 따로 시험한다(ADT의 `owned_memory_outside_reserved`, 커널 0044, 펌웨어 unixnu-tb710uefi@d4a545c의 메모리 표).
+- **앞으로 이미지는 하나만 만든다**(사용자 결정 2026-12-28): 새 UEFI + 모든 최적화 + USB-C 화면(`tb710fu-dp=2`) + 충전 제한 + RAM 약 7.1 GiB. 변형을 따로 만들지 않는다.
 - Y700 Gen 4 포트(chenyuhao0628/legion-y700-gen4-macos, BSD-2-Clause-Patent)에서 가져온 것: USB 호스트 중 잠자기 막기(함정 64), PD 충전기를 USB 기기로 보지 않기(69), ADT `no-effaceable-storage=1`(79. 설치용 ADT에는 따로 넣어야 함), 화면 키보드의 가상 하드웨어 입력(아래).
-- 성능 후보(아직 안 넣음, 기대가 큰 순서, 2026-12-28 조사):
-  1. **CPU store-bypass 켜기(SSBS)**: XNU는 칩 헤더에 `HAS_ARM_FEAT_SSBS2`가 있을 때만 이 비트를 켜는데 우리가 쓰는 `BCM2837.h`에는 없다. 그래서 앞선 쓰기의 주소가 정해지기 전에는 읽기가 기다린다. zenbook-a14 포트(다른 CPU, Oryon)는 같은 원인으로 쓰고 곧 읽는 코드가 Windows의 0.18~0.56배였고, 켠 뒤 행렬 시험이 6.6 → 34.7이 됐다. 같은 코어(X4/A720/A520)의 uke 포트와 같은 칩의 caihong도 켰다. 상류 패치 `arm64-user-ssbs-default.patch`(앱만, `user-ssbs=0`으로 끔). 우리 기기의 이득은 미측정. 대가: 프로세스 안에서 Spectre v4가 가능해진다(애플 M1 이후·리눅스 기본과 같음).
-  2. **범위 TLB 무효화(`__ARM_RANGE_TLBI__`)**: 애플 칩 헤더에는 있고 우리 헤더에는 없다. 지금은 페이지마다 명령 하나씩이고 `pmap_clear_refmod_range_options`도 꺼져 있다. 커널 바이너리에서 범위 명령 0개를 확인했다. UNIXNU_elden이 `ID_AA64ISAR0_EL1`로 확인하고 켜는 코드를 갖고 있다. 이득은 미측정(메모리 해제·프로세스 종료·메모리 압박 때).
-  3. NativeMetal을 우리 고정판(7b8620c)에서 최신으로: `80333c59`(A750 명령 기록·해저드 조회), `86fd9f76`(텍스처 바인딩 경로), 영구 셰이더 캐시 `100be55d`. 같은 칩 태블릿에서 `86fd9f76`만으로 CP2077 +0.55~0.79 FPS. Adreno740 고정판(0bd6c5e4)과 커널 화면 코드도 같이 올려야 할 수 있다.
-  4. UFS 완료 처리 전용 스레드(우선순위 93, Y700): 4K 임의 읽기 Q16 +36 %(UFS 4.1 기기 수치).
-  5. UFS WriteBooster(Y700): 순차 쓰기 2.1~2.35 GB/s(UFS 4.1 기기 수치). 실행 중에만 켜는 플래그지만 저장소 쓰기라 백업 뒤에.
-  6. RAM 5.9 → 7.14 GiB(원본 0044 + UEFI 48행 메모리 표). 커널 쪽은 들어 있고 UEFI 쪽이 남았다.
-  7. GPU 페이지 표 일관 읽기(`WalkCoherent`)와 GPU 쪽 범위 TLB(caihong v531), GPU 메모리 속성 `0xFFF4`(지금 `0xFF44`; GPU 버퍼 대부분은 이미 일관성 매핑이라 영향이 작을 수 있다). 따로 잰 수치는 없다.
-  8. DEVELOPMENT 커널의 추적 코드 더 빼기(상류 `4e9ef649`): iotracking, lock_stats, iotrace, microstackshot, importance_trace. UBSan과 사용자/커널 시간 재기는 이미 뺐다(0047, 0051).
-  9. CPU 유휴 예측(TEO)과 클러스터 깊은 잠(caihong `PadCpuIdle.cpp`): 성능보다 배터리.
+- 최적화(2026-12-28에 모두 넣음. **실기 미확인, 이득 미측정**). 문제가 생기면 오른쪽 부팅 인자로 하나씩 끈다.
+
+| 내용 | 끄기 | 근거 |
+|---|---|---|
+| 앱에서 CPU store-bypass 허용(SSBS, 0052) | `user-ssbs=0` | zenbook-a14(다른 CPU)에서 행렬 시험 6.6 → 34.7. 대가: 프로세스 안 Spectre v4(애플 M1 이후·리눅스 기본과 같음) |
+| 범위 TLB 무효화(0053) | `range-tlbi=0` | UNIXNU_elden, 애플 칩 헤더와 같은 방식 |
+| DEVELOPMENT 추적 코드 빼기(0054) | (빌드 때 결정) | 상류 `4e9ef649` |
+| UFS WriteBooster(`patches/ufs/0022`) | `native-ufs-wb=0` | Y700에서 순차 쓰기 2.1~2.35 GB/s(UFS 4.1) |
+| NativeMetal 19d7e705 | (addon) | 같은 칩에서 `86fd9f76`만으로 CP2077 +0.55~0.79 FPS |
+| Adreno740 9bf91609 | (커널) | 상류 수정 |
+| GPU 2 MiB·64 KiB 페이지(ArmSmmu4K caa70b01)와 주소별 TLB 무효화 | `gpu-range-tlb=0`은 무효화만 되돌림 | caihong(같은 칩): GPU TLB 88 % 유지 |
+| GPU 페이지 표 일관 읽기 | `gpu-walk=0` | caihong: 페이지 표 캐시 청소 99.87 % 제거. 부팅 때 기기에서 시험해 통과해야만 켜진다 |
+| GPU 메모리 속성 0xFFF4(시스템 캐시) | `gpu-llcc-mair=0` | 순정 KGSL과 같은 값 |
+
+  - GPU 스위치는 `TB710FU A750: SMMU walk coherent=… mair-llcc=… range-tlb=…` 로그 한 줄로 확인한다.
+  - NativeMetal에 얹는 우리 변경은 `patches/native-metal/0100-tb710fu-on-19d7e705.patch` 하나다(0001–0058을 합친 것. 옛 파일은 기록).
+  - 옮기지 않은 것: UFS 완료 전용 스레드(Y700. 우리 드라이버는 인터럽트에서 요청한 스레드를 바로 깨워서 해당 없음), CPU 유휴 예측(이미 `ArmCpuPsciIdle.h` 모드 2에 있음).
   - 새 이미지에 넣은 것: `vm-swapin-io=1`. 스왑에서 읽어 올 때 I/O 우선순위를 올리는 코드가 우리 커널에 있지만 `native-apfs-root`만 보고 켜져서 `native-ufs-root`인 우리는 꺼져 있었다(상류 `ffab0a39`가 고친 것과 같은 문제).
   - 이미 있는 것(다시 하지 말 것): 시계 읽기 함정 제거(`timebase-user=1`), 스케줄러 검사 끄기, `validation_disables` 기본값(0051), pmap 128개 묶음 해제, 암호 명령, PIPT 캐시 빠른 길.
   - macOS 서비스 끄기(Spotlight, mediaanalysisd 등)는 측정된 이득을 찾지 못해 넣지 않는다.
   - 하지 않는 것: GPU 903 MHz 초과(이 칩 등급의 순정 표 최대값이고, 원본이 950 MHz 이상에서 클럭 붕괴를 봤다), GPU IFPC(Y700 함정 72, 멈춤).
   - UFS MCQ(큐 4개): 같은 칩의 caihong에는 들어 있고(`PadUfsMcq.inc`), Y700(다른 칩)은 조사 뒤 보류했다. 우리 어댑터(0013–0021)와 구조가 달라 옮기는 일이 크다. 2번 다음에 본다.
-- **충전 제한** (`Tb710fuBattmgr`, 실기 미확인): 부팅 인자 `tb710fu-charge-limit=80` 또는 `sudo sysctl kern.tb710fu_charge_limit=80`(재시동하면 사라짐). 0 또는 50–99. 한도에서 충전 전류를 0으로 두고, 5 % 아래로 내려가거나 충전기를 빼거나 끄면 펌웨어의 최대값(속성 11)으로 되돌린다. 기본은 끔.
+- **충전 제한** (`Tb710fuBattmgr`, 실기 미확인): macOS 설정의 충전 한도를 따라가게 하는 서비스(`tools/tb710fu-charge-limit.sh`)는 `sudo ./install-services.sh`로 설치한다. 설정에 그 슬라이더가 이 기기에서 보이는지는 모른다(80–100 %만 고를 수 있음). 서비스 없이: 부팅 인자 `tb710fu-charge-limit=80` 또는 `sudo sysctl kern.tb710fu_charge_limit=80`(재시동하면 사라짐). 0 또는 50–99. 한도에서 충전 전류를 0으로 두고, 5 % 아래로 내려가거나 충전기를 빼거나 끄면 펌웨어의 최대값(속성 11)으로 되돌린다. 기본은 끔.
 - **USB-C 화면 출력** (`Tb710fuDp.cpp`, `GopExternalDisplay.cpp`, 실기 미확인): 부팅 인자 `tb710fu-dp`, 기본 0(끔), 1은 링크 연결과 색 막대, 2는 두 번째 바탕화면. 이전의 복제 코드(`Tb710fuDpPhy.h`, `Tb710fuDpScanout.h`)는 화면이 나올 수 없는 상태라 지웠다. UniXNU-caihong의 PadDp를 옮기고 레노버 SM8650 커널과 대조했다. 8비트 SDR, 최대 3840×2160이고 소리는 없다. 시험 순서: `1`로 색 막대 확인 → `2`. 상태는 `sysctl kern.tb710fu_dp_status`로 본다. 모니터 표면은 화면 SMMU 슬롯 8–11을 쓴다(`patches/ufs/0017`: 8 → 12칸).
-- **12-27에 만든 `slot-b-6g-pl367`·`-dp`는 쓰면 안 된다**(이름을 `DO-NOT-FLASH-…`로 바꿈). 새 커널은 16 KiB 페이지라 물리·가상 주소가 32 MiB 단위로 맞아야 하는데, 지금 쓰는 UEFI의 DarwinBoot(5243c68)는 2 MiB 단위로만 맞춘다. 부팅하면 커널로 넘어간 직후 멈춘다. `VERIFY PASS`는 서명만 보므로 이것을 못 잡았다. 이제 `build_image.sh`가 `check_align.py`로 거부한다.
+- **12-27에 만든 `slot-b-6g-pl367`·`-dp`는 쓰면 안 된다**(2026-12-28에 지움). 새 커널은 16 KiB 페이지라 물리·가상 주소가 32 MiB 단위로 맞아야 하는데, 지금 쓰는 UEFI의 DarwinBoot(5243c68)는 2 MiB 단위로만 맞춘다. 부팅하면 커널로 넘어간 직후 멈춘다. `VERIFY PASS`는 서명만 보므로 이것을 못 잡았다. 이제 `build_image.sh`가 `check_align.py`로 거부한다.
 - 짝이 맞는 UEFI: 브랜치 `locked-bl-uefi32`(우리 펌웨어 그대로, DarwinBoot만 65b337aa)의 `uefi-lzma.yml` → `tools/locked/make_carrier.sh FIRMWARE_DIR uefi32` → `CARRIER=$PRIV/tools/carrier-uefi32/boot-carrier.img build_image.sh …`. 옛 4 KiB 커널도 이 UEFI로 부팅할 수 있는 정렬이다.
 - 부팅 인자를 원본 pl367에 맞췄다: `serial=3 debug=0x14e diag=1 vm_compression_limit=…`를 빼고 `kc-segment-release=1`(약 40 MiB 회수), `kern.maxvnodes=98304`. `log=1`은 우리 디스크 로그라서 남긴다.
-- **다음에 쓸 이미지** `slot-b-6g-pl367b`(2026-12-28): 위 커널 + 새 UEFI, 충전 제한 80 %, `vm-swapin-io=1`. `slot-b-6g-pl367b-dp`는 여기에 외부 화면(`tb710fu-dp=2`)만 더한 것. 둘 다 `ALIGN CHECK`·`FAT CHECK`·`VERIFY PASS`, `boot_b`가 새 UEFI와 같은 것까지 확인했다. **실기 부팅은 아직 안 했다.** 커널로 넘어가기 직전 오른쪽 아래 초록 사각형이 보여야 한다. 안 되면 `slot-b-6g-hw`로 돌아간다.
+- **다음에 쓸 이미지** `slot-b-7g-opt`: 커널 run 52200490070(4999572, arm64 러너), GPU addon run 52196302311, 새 UEFI, 위 최적화 전부, 충전 제한 80 %, 외부 화면(`tb710fu-dp=2`), RAM 약 7.1 GiB. `ALIGN CHECK`·`FAT CHECK`·`VERIFY PASS`이고, 새 코드와 인자가 이미지에 들어 있는 것까지 확인했다. **실기 부팅은 아직 안 했다.** 커널로 넘어가기 직전 오른쪽 아래 초록 사각형이 보여야 한다. 안 되면 `slot-b-6g-hw`로 돌아간다. `slot-b-6g-pl367b-dp`는 최적화와 7.1 GiB가 없는 비교용으로만 남겼다(부팅 안 해 봄).
+- RAM 약 7.1 GiB: 비공개 ADT `adt-tb19-7g`(`dram-base` 0x80000000, `dram-size` 0x980000000), 커널 0044, 그리고 `unixnu.toml` 명령줄의 `outside-bs=0 outside-splash-tail=0`. 뒤의 둘은 DarwinBoot가 읽으므로 **`EXTRA_ARGS`에 넣으면 아무 효과가 없다.** 12-25의 6.3 GiB 시도(옛 커널, 이 인자 없음)는 멈췄으므로 이 이미지에서 가장 위험한 부분이다.
 - `slot-b-6g-dim`: 밝기가 끝없이 내려가던 문제를 고친 이미지. `VERIFY PASS`, 아직 쓰지 않음. 먼저 개인 백업을 한다.
 
 지금 슬롯 b는 1회용으로 부팅했으므로, **macOS를 재시동하면 안드로이드로 간다.** 돌아오려면 안드로이드에서 KernelSU 앱 → 모듈 "Reboot to macOS"(v2)를 누른다.
@@ -82,7 +90,7 @@ gh auth login                                           # CI 산출물을 받을
 `setup_mac.sh`는 옆 폴더에 서명 도구(UniXNU-tb710fu), 프레임워크(UniXNU 0c1bac3), venv, avbverify를 만든다. 워크플로 `locked-tools-mac.yml`이 깨끗한 Apple 실리콘 러너에서 이 준비 과정을 시험한다.
 이후 스크립트는 bash 4 이상으로 실행한다: `$(brew --prefix)/bin/bash tools/locked/…`
 
-**비공개 폴더는 GitHub에 없다.** 태블릿 macOS에는 2026-12-25에 `~/tb710fu/tb710fu-macos-private/`로 이미 복사해 두었다(SHA-256 대조함). 다른 컴퓨터에서는 윈도우 PC의 `tb710fu-macos-private/handoff-mac.tar`(약 1.2 GB)를 직접 옮겨 `~/tb710fu/`에서 푼다(`tar -xf`). 없으면 이미지를 만들거나 쓸 수 없지만, 소스 수정과 CI 빌드는 할 수 있다.
+**비공개 폴더는 GitHub에 없다.** 태블릿 macOS에는 2026-12-25에 `~/tb710fu/tb710fu-macos-private/`로 이미 복사해 두었다(SHA-256 대조함). 다른 컴퓨터에서는 윈도우 PC의 `tb710fu-macos-private/`에서 `root-51288437431`, `seed-51578837494`를 뺀 나머지를 직접 옮겨 `~/tb710fu/`에 둔다(묶음 파일은 공간 때문에 2026-12-28에 지움). 없으면 이미지를 만들거나 쓸 수 없지만, 소스 수정과 CI 빌드는 할 수 있다.
 
 ## 커널을 고쳐서 태블릿에 올리기
 
