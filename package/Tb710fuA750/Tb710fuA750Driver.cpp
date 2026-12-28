@@ -82,6 +82,9 @@ unsigned native_adreno_accelerator_instance_size(void);
 extern volatile uint32_t native_adreno_wc_enabled;
 extern volatile uint32_t native_adreno_io_coherent;
 extern volatile uint32_t native_adreno_owned_coherent;
+extern volatile uint32_t native_adreno_walk_coherent[3];
+extern volatile uint32_t tb710fu_gpu_mair_llcc;
+extern volatile uint32_t tb710fu_smmu_range_tlb;
 extern volatile uint32_t native_adreno_global_fault[4];
 extern volatile uint32_t native_adreno_cp_aperture[4];
 extern volatile uint32_t native_adreno_table_switches[8];
@@ -1708,6 +1711,64 @@ done:
     return kr;
 }
 
+// The GPU SMMU walks its tables coherently (upstream dtsi: dma-coherent). Prove it on this device before a changed table page is
+// only ordered (dsb st) and no longer cleaned: map with a dirty table entry and let the CP copy through it. A failure keeps the
+// cleaning. gpu-walk=0 skips the probe. (breezeczz/UniXNU-caihong PadA750Coherence.inc, same GPU.)
+IOReturn qualifyWalkCoherence(NativeAdrenoVm *vm)
+{
+    unsigned want = 1u;
+    PE_parse_boot_argn("gpu-walk", &want, sizeof(want));
+    if (!want) return kIOReturnSuccess;
+    constexpr unsigned bytes = 16384u, words = 1024u;
+    constexpr uint64_t iova = 0x18200000ull;
+    NativeAdrenoMemory mem;
+    if (mem.allocate(bytes, 36u, false, bytes)) return kIOReturnSuccess;
+    auto *cpu = static_cast<volatile uint32_t *>(mem.mapping());
+    for (unsigned j = 0; j < words; ++j) {
+        cpu[j] = 0x66660000u | j;
+        cpu[words + j] = 0u;
+    }
+    uint64_t handle = 0;
+    uint32_t fault[4] = {}, cmd[7] = {}, fence = 0, retired = 0;
+    unsigned copied = 0;
+    // First map and unmap with cleaning, so the table pages exist and hold zero in DRAM.
+    IOReturn kr = NativeAdrenoMaintainOwnedPages(mem.mapping(), bytes, NativeAdrenoCleanInvalidate);
+    if (!kr) kr = vm->map(&mem, 0u, iova, ArmSmmu4KRead | ArmSmmu4KWrite, 1u, 3u, &handle);
+    if (!kr) { kr = vm->unmap(handle); handle = 0; }
+    if (!kr) {
+        native_adreno_walk_coherent[0] = 1u;
+        kr = vm->map(&mem, 0u, iova, ArmSmmu4KRead | ArmSmmu4KWrite, 1u, 3u, &handle);
+        native_adreno_walk_coherent[0] = 0u;
+    }
+    if (!kr && AdrenoPM4Type7(0x75u, 5u, &cmd[0]) == AdrenoPM4Success && AdrenoPM4Type7(0x12u, 0u, &cmd[6]) == AdrenoPM4Success) {
+        cmd[1] = words;
+        cmd[2] = static_cast<uint32_t>(iova);
+        cmd[3] = static_cast<uint32_t>(iova >> 32);
+        cmd[4] = static_cast<uint32_t>(iova + 4096u);
+        cmd[5] = static_cast<uint32_t>((iova + 4096u) >> 32);
+        if (!gCpRing.submit(cmd, 7u, &fence)) {
+            if (gCpRing.wait(fence, &kRingClock, 20000u, &retired) != NativeAdrenoRingFenceComplete ||
+                gCpRing.idle(&kRingClock, 20000u)) {
+                printf("TB710FU A750: SMMU walk probe did not complete; set gpu-walk=0\n");
+                return kIOReturnTimeout; // the command may still use the buffer
+            }
+            for (unsigned j = 0; j < words; ++j) copied += cpu[words + j] == (0x66660000u | j) ? 1u : 0u;
+        }
+    }
+    (void)vm->faultState(fault);
+    const uint32_t fsr = fault[0] & 0xc00001feu; // bit 10 is no fault on this SMMU
+    if (fsr) {
+        uint32_t far[3] = {};
+        if (auto *ctx = NativeAdrenoGpuContextObject()) (void)ctx->clearFault(fsr, far);
+    }
+    if (handle && vm->unmap(handle)) return kIOReturnIOError;
+    if (mem.release()) return kIOReturnIOError;
+    if (!kr && copied == words && !fsr) native_adreno_walk_coherent[0] = 1u;
+    printf("TB710FU A750: SMMU walk coherent=%u (copied %u/%u fsr=%08x) mair-llcc=%u range-tlb=%u\n",
+           native_adreno_walk_coherent[0], copied, words, fault[0], tb710fu_gpu_mair_llcc, tb710fu_smmu_range_tlb);
+    return kIOReturnSuccess;
+}
+
 // ---- GPU IRQ & hang restart callbacks ----
 void gpuInterruptHandler(void *cookie)
 {
@@ -2108,10 +2169,15 @@ IOReturn stagePublishGraphics()
     if (timerKr == kIOReturnSuccess) gCpRing.setTimeline(true);
 
     native_adreno_wc_enabled = 0u;
+    uint32_t rangeTlb = 1u;
+    PE_parse_boot_argn("gpu-range-tlb", &rangeTlb, sizeof(rangeTlb));
+    tb710fu_smmu_range_tlb = rangeTlb ? 1u : 0u;
     kr = qualifyCoherence(vm);
     if (kr != kIOReturnSuccess) { accel->release(); return kr; }
     if (gCoherenceStage == 3u && native_adreno_owned_coherent && native_adreno_io_coherent) {
         gDeviceInfo.flags |= NativeAdrenoDeviceCachedCoherent;
+        kr = qualifyWalkCoherence(vm);
+        if (kr != kIOReturnSuccess) { accel->release(); return kr; }
     }
     native_gpu_dcvs[1] = 1u;
 

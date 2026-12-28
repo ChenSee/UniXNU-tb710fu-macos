@@ -137,7 +137,10 @@ def main():
     if not catalog.is_symlink():
         raise SystemExit('Expected the fixed framework catalog link in the resolved tree')
     framework = catalog.resolve().parent
-    smmu_kit = framework / 'kits/ArmSmmu4K'
+    # The same kit revision as build-tb710fu-a750.py: its archive defines the functions called here, so the structures must match.
+    smmu_kit = device / '.work/ArmSmmu4K'
+    if not smmu_kit.is_dir():
+        raise SystemExit('Check out UniXNU/ArmSmmu4K in .work/ArmSmmu4K (see build-tb710fu-a750.py)')
 
     for record in (RECORD_C, RECORD_CPP, RECORD_BSD):
         if not record.is_file():

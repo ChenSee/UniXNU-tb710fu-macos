@@ -26,8 +26,12 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tb710fu_smmu_views as smmu_views
+
 TARGET = 'arm64e-apple-ios27.0'
-ADRENO740_COMMIT = '0bd6c5e4528833401bd635224862c3f111587866'
+ADRENO740_COMMIT = '9bf9160945029173f2c64a688f8caed8d74927c5'
+ARMSMMU4K_COMMIT = 'caa70b01196ddc4c19f464076478aece48e1e389'
 FORBIDDEN_SYMBOLS = (
     'metal2vulkan',
     'libvulkan_freedreno',
@@ -201,6 +205,15 @@ def main() -> None:
         print(f'Using pinned UniXNU/Adreno740 R16 override ({actual_adreno[:12]})', flush=True)
     else:
         adreno = framework / 'drivers/Adreno740'
+    smmu_override = device / '.work/ArmSmmu4K'
+    if smmu_override.is_dir():
+        actual_smmu = revision(smmu_override)
+        if actual_smmu != ARMSMMU4K_COMMIT:
+            raise SystemExit(f'ArmSmmu4K override revision {actual_smmu[:12]} != pinned {ARMSMMU4K_COMMIT[:12]}')
+        smmu = smmu_override
+        submodules['kits/ArmSmmu4K'] = actual_smmu
+    else:
+        raise SystemExit('Check out UniXNU/ArmSmmu4K at ARMSMMU4K_COMMIT in .work/ArmSmmu4K')
     out = tree / 'build/tb710fu-a750'
     out.mkdir(parents=True, exist_ok=True)
     archive = out / 'libTb710fuA750.a'
@@ -290,15 +303,58 @@ def main() -> None:
             '        }',
         'for(unsigned i=0;i<GpuBufferCount;++i) {':
             'for (unsigned i = 0; i < kTbA750KernelBufferCount; ++i) {',
+        'static NativeAdrenoGpuContext *board_gpu_context;':
+            (
+                'static NativeAdrenoGpuContext *board_gpu_context;\n'
+                'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
+                'extern "C" {volatile uint32_t tb710fu_gpu_mair_llcc;}\n'
+                'static ArmSmmu4KIo board_gpu_raw_io;\n'
+                'static size_t board_gpu_mair0_offset;\n'
+                "/* Memory attribute 0 becomes 0xf4 (inner non-cacheable, outer write-back) as stock KGSL programs it, so the GPU's\n"
+                ' * non-coherent buffers allocate in its system-cache slice. The kit writes and checks 0xff44; translate both ways. */\n'
+                'static int boardGpuWrite32(void *cookie,size_t offset,uint32_t value)\n'
+                '{\n'
+                '    if(offset==board_gpu_mair0_offset && value==0x0000ff44u)value=0x0000fff4u;\n'
+                '    return board_gpu_raw_io.write32(cookie,offset,value);\n'
+                '}\n'
+                'static int boardGpuRead32(void *cookie,size_t offset,uint32_t *out)\n'
+                '{\n'
+                '    const int rc=board_gpu_raw_io.read32(cookie,offset,out);\n'
+                '    if(!rc && offset==board_gpu_mair0_offset && out && *out==0x0000fff4u)*out=0x0000ff44u;\n'
+                '    return rc;\n'
+                '}'
+            ),
+        '    if(ArmSmmu4KBindMmio(&mmio,&io)!=ArmSmmu4KSuccess)return kIOReturnBadArgument;\n':
+            (
+                '    if(ArmSmmu4KBindMmio(&mmio,&io)!=ArmSmmu4KSuccess)return kIOReturnBadArgument;\n'
+                '    unsigned llcc_mair=1;\n'
+                '    PE_parse_boot_argn("gpu-llcc-mair",&llcc_mair,sizeof(llcc_mair));\n'
+                '    uint32_t id1=0;\n'
+                '    if(llcc_mair && !io.read32(io.cookie,0x24,&id1)) {\n'
+                '        const unsigned shift=(id1>>31)?16u:12u;\n'
+                '        const size_t pages=size_t(1)<<(((id1>>28)&7u)+1u);\n'
+                '        const size_t mair0=((pages+bank)<<shift)+0x38u;\n'
+                '        if(mair0+4u<=bytes) {\n'
+                '            board_gpu_raw_io=io;\n'
+                '            board_gpu_mair0_offset=mair0;\n'
+                '            io.write32=boardGpuWrite32;\n'
+                '            io.read32=boardGpuRead32;\n'
+                '            tb710fu_gpu_mair_llcc=1u;\n'
+                '        }\n'
+                '    }\n'
+            ),
     })
+
+    gen_smmu_program = make_compile_view(out, smmu / 'ArmSmmu4KProgram.c', smmu_views.PROGRAM, smmu_views.PROGRAM_PREFIX)
+    gen_smmu_live = make_compile_view(out, smmu / 'ArmSmmu4KLive.c', smmu_views.LIVE, smmu_views.LIVE_PREFIX)
 
     c_sources = [
         smmu / 'ArmSmmu4K.c',
         smmu / 'ArmSmmu4KContext.c',
         smmu / 'ArmSmmu4KMmio.c',
-        smmu / 'ArmSmmu4KProgram.c',
+        gen_smmu_program,
         smmu / 'ArmSmmu4KStreams.c',
-        smmu / 'ArmSmmu4KLive.c',
+        gen_smmu_live,
         fw_kit / 'AdrenoFirmware.c',
         fw_kit / 'AdrenoHfiStartup.c',
         fw_kit / 'AdrenoHfiVotes.c',
@@ -400,7 +456,10 @@ def main() -> None:
         '           comp->memory.spans()[0].physical==entry->memory.spans()[0].physical) {\n'
         '            return kIOReturnBadArgument;\n'
         '        }\n'
-        '        if(!native_adreno_note_ubwc_companion(entry->memory.spans()[0].physical,\n'
+        '        const uint64_t anchorPa=entry->memory.spans()[0].physical;\n'
+        '        if(anchorAliasPaired(entry,anchorPa))\n'
+        '            return kIOReturnBusy;\n'
+        '        if(!native_adreno_note_ubwc_companion(anchorPa,\n'
         '                                              comp->memory.importedDescriptor(),\n'
         '                                              meta[3],meta[0],meta[1],meta[2]))\n'
         '            return kIOReturnNoResources;\n':
@@ -409,6 +468,9 @@ def main() -> None:
             '           comp->memory.spans()[0].physical==entry->memory.spans()[0].physical) {\n'
             '            return kIOReturnBadArgument;\n'
             '        }\n'
+            '        const uint64_t anchorPa=entry->memory.spans()[0].physical;\n'
+            '        if(anchorAliasPaired(entry,anchorPa))\n'
+            '            return kIOReturnBusy;\n'
             '        size_t totalPages=0;\n'
             '        const auto *spans=comp->memory.spans();\n'
             '        const size_t spanCount=comp->memory.spanCount();\n'
@@ -421,7 +483,7 @@ def main() -> None:
             '            for(size_t off=0;off<spans[i].bytes && idx<totalPages;off+=4096u)\n'
             '                pages[idx++]=spans[i].physical+off;\n'
             '        }\n'
-            '        const int rc=tb710fu_dpu_pair_ubwc_companion(entry->memory.spans()[0].physical,\n'
+            '        const int rc=tb710fu_dpu_pair_ubwc_companion(anchorPa,\n'
             '            pages,static_cast<unsigned>(idx),meta[0],meta[1],meta[2],meta[3]);\n'
             '        IOFree(pages,totalPages*sizeof(unsigned long long));\n'
             '        if(rc!=0) return kIOReturnNoResources;\n',

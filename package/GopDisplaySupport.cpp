@@ -1127,6 +1127,47 @@ extern "C" void native_adreno_clear_ubwc_by_companion(void *companion_desc)
     if (cleared) __atomic_fetch_add(&gUbwcStats[4], uint64_t(cleared), __ATOMIC_RELAXED);
 }
 
+/* "UBW0" metadata: a client gives up the pairing of this linear surface, whatever its companion is. */
+extern "C" void native_adreno_clear_ubwc_by_anchor(uint64_t anchor_pa)
+{
+    if (!anchor_pa) return;
+    unsigned cleared = 0;
+    uint64_t *freePages[kUbwcRegMax] = {};
+    unsigned freeCounts[kUbwcRegMax] = {};
+    unsigned freeN = 0;
+    if (gUbwcLock) IOLockLock(gUbwcLock);
+    for (unsigned i = 0; i < kUbwcSlots; ++i) {
+        if (gUbwcSlots[i].paired && gUbwcSlots[i].linearFirstPa == anchor_pa) {
+            gUbwcSlots[i].paired = false;
+            gUbwcSlots[i].gpuWritten = false;
+            gUbwcSlots[i].firstWriteFence = 0;
+            gUbwcSlots[i].firstWriteRing = 0;
+            gUbwcSlots[i].compIova = 0;
+            gUbwcSlots[i].compFirstPa = 0;
+            gUbwcSlots[i].compDesc = nullptr;
+            __atomic_fetch_and(&gUbwcUnwrittenMask, ~(1u << i), __ATOMIC_RELEASE);
+            ++cleared;
+        }
+    }
+    for (unsigned i = 0; i < kUbwcRegMax; ++i) {
+        if (gUbwcReg[i].valid && gUbwcReg[i].linearFirstPa == anchor_pa) {
+            if (gUbwcReg[i].compPages && gUbwcReg[i].compPageCount) {
+                freePages[freeN] = gUbwcReg[i].compPages;
+                freeCounts[freeN] = gUbwcReg[i].compPageCount;
+                ++freeN;
+            }
+            gUbwcReg[i] = {};
+            __atomic_fetch_and(&gUbwcRegUnwrittenMask, ~(1u << i), __ATOMIC_RELEASE);
+            ++cleared;
+        }
+    }
+    if (gUbwcLock) IOLockUnlock(gUbwcLock);
+    for (unsigned i = 0; i < freeN; ++i) {
+        IOFree(freePages[i], size_t(freeCounts[i]) * sizeof(uint64_t));
+    }
+    if (cleared) __atomic_fetch_add(&gUbwcStats[4], uint64_t(cleared), __ATOMIC_RELAXED);
+}
+
 extern "C" void tb710fu_dpu_ubwc_note_gpu_write(uint64_t compFirstPa, uint32_t fence, uint32_t ring)
 {
     if (!compFirstPa || !fence ||

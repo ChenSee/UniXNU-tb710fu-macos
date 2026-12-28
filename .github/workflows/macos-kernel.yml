@@ -46,8 +46,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: UniXNU/Adreno740
-          ref: 0bd6c5e4528833401bd635224862c3f111587866
+          ref: 9bf9160945029173f2c64a688f8caed8d74927c5
           path: .work/Adreno740
+          persist-credentials: false
+      - name: Check out the pinned official GPU SMMU kit (2 MiB and 64 KiB mappings)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UniXNU/ArmSmmu4K
+          ref: caa70b01196ddc4c19f464076478aece48e1e389
+          path: .work/ArmSmmu4K
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python v7.1.0
         with:

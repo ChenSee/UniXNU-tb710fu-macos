@@ -51,6 +51,24 @@ jobs:
           path: ${{ runner.temp }}/host-tests-junit.xml
           if-no-files-found: ignore
 
+  gpu-smmu:
+    # The GPU page-table kit with our targeted TLB invalidation, against the kit's own model.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test the compiled SMMU sources
+        run: |
+          set -euo pipefail
+          rev=$(sed -n "s/^ARMSMMU4K_COMMIT = '\(.*\)'$/\1/p" scripts/build-tb710fu-a750.py)
+          test -n "$rev"
+          git init -q "$RUNNER_TEMP/kit"
+          git -C "$RUNNER_TEMP/kit" fetch -q --depth 1 https://github.com/UniXNU/ArmSmmu4K.git "$rev"
+          git -C "$RUNNER_TEMP/kit" checkout -q FETCH_HEAD
+          python3 tests/check_smmu_views.py "$RUNNER_TEMP/kit"
+
   native-metal:
     # The pinned GPU driver with our patch: its own C++ (ASan/UBSan) and Rust tests.
     if: github.event_name == 'workflow_dispatch'
