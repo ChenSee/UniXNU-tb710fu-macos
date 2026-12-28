@@ -83,7 +83,7 @@ extern volatile uint32_t native_adreno_wc_enabled;
 extern volatile uint32_t native_adreno_io_coherent;
 extern volatile uint32_t native_adreno_owned_coherent;
 extern volatile uint32_t native_adreno_walk_coherent[3];
-extern volatile uint32_t tb710fu_gpu_mair_llcc;
+extern volatile uint32_t tb710fu_a750_mair_llcc;
 extern volatile uint32_t tb710fu_smmu_range_tlb;
 extern volatile uint32_t native_adreno_global_fault[4];
 extern volatile uint32_t native_adreno_cp_aperture[4];
@@ -1765,7 +1765,7 @@ IOReturn qualifyWalkCoherence(NativeAdrenoVm *vm)
     if (mem.release()) return kIOReturnIOError;
     if (!kr && copied == words && !fsr) native_adreno_walk_coherent[0] = 1u;
     printf("TB710FU A750: SMMU walk coherent=%u (copied %u/%u fsr=%08x) mair-llcc=%u range-tlb=%u\n",
-           native_adreno_walk_coherent[0], copied, words, fault[0], tb710fu_gpu_mair_llcc, tb710fu_smmu_range_tlb);
+           native_adreno_walk_coherent[0], copied, words, fault[0], tb710fu_a750_mair_llcc, tb710fu_smmu_range_tlb);
     return kIOReturnSuccess;
 }
 

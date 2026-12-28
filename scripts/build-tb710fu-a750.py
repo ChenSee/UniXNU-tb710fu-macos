@@ -307,7 +307,7 @@ def main() -> None:
             (
                 'static NativeAdrenoGpuContext *board_gpu_context;\n'
                 'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
-                'extern "C" {volatile uint32_t tb710fu_gpu_mair_llcc;}\n'
+                'extern "C" {volatile uint32_t tb710fu_a750_mair_llcc;}\n'
                 'static ArmSmmu4KIo board_gpu_raw_io;\n'
                 'static size_t board_gpu_mair0_offset;\n'
                 "/* Memory attribute 0 becomes 0xf4 (inner non-cacheable, outer write-back) as stock KGSL programs it, so the GPU's\n"
@@ -339,7 +339,7 @@ def main() -> None:
                 '            board_gpu_mair0_offset=mair0;\n'
                 '            io.write32=boardGpuWrite32;\n'
                 '            io.read32=boardGpuRead32;\n'
-                '            tb710fu_gpu_mair_llcc=1u;\n'
+                '            tb710fu_a750_mair_llcc=1u;\n'
                 '        }\n'
                 '    }\n'
             ),
