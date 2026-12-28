@@ -92,7 +92,7 @@ LIVE = {
 r"""++r->l2_blocks_mapped;""":
 r"""++r->l2_blocks_mapped;__atomic_fetch_add(&tb710fu_smmu_large_stats[0],1u,__ATOMIC_RELAXED);""",
 r"""++r->l3_contiguous_runs;""":
-r"""++r->l3_contiguous_runs;__atomic_fetch_add(&tb710fu_smmu_large_stats[2],1u,__ATOMIC_RELAXED);""",
+r"""{++r->l3_contiguous_runs;__atomic_fetch_add(&tb710fu_smmu_large_stats[2],1u,__ATOMIC_RELAXED);}""",
 r"""++r->l2_blocks_split;""":
 r"""++r->l2_blocks_split;__atomic_fetch_add(&tb710fu_smmu_large_stats[3],1u,__ATOMIC_RELAXED);""",
 r"""    struct leaf_cache cache={0,0};

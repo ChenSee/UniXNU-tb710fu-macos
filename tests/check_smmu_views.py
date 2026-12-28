@@ -52,7 +52,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (out / 'test_live.c').write_text(view(kit / 'test_live.c', TEST))
     (out / 'fixture.c').write_text(FIXTURE)
     binary = out / 'test'
-    subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-I', str(kit),
+    subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-Wno-error=misleading-indentation',   # the kit's own one-line style
+                    '-fsanitize=address,undefined', '-I', str(kit),
                     *map(str, sorted(out.glob('*.c'))), str(kit / 'ArmSmmu4K.c'), str(kit / 'ArmSmmu4KContext.c'),
                     str(kit / 'ArmSmmu4KStreams.c'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
