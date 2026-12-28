@@ -132,6 +132,20 @@ jobs:
           git diff --exit-code board.toml
           IMG=$(find .work/UniXNU/out -path '*/payload/payload.img' | head -1)
           test -f "$IMG"
+          # 12 GiB SKU (docs/MEMORY_MAP_12GB.md): the pinned framework caps owned_memory_size at
+          # 8 GiB, so rewrite the ADT window and the DarwinBoot args in the framework payload
+          # before ci_payload.py repacks it. This branch targets the 12 GiB TB710FU only.
+          T12="$RUNNER_TEMP/p12"; rm -rf "$T12"; mkdir -p "$T12"
+          export MTOOLS_SKIP_CHECK=1
+          mcopy -n -i "$IMG" ::/EFI/UniXNU/Payloads/kernel.macho.adt "$T12/kernel.macho.adt"
+          mcopy -n -i "$IMG" ::/EFI/UniXNU/unixnu.toml "$T12/unixnu.toml"
+          python3 tools/ci_12g_patch.py adt "$T12/kernel.macho.adt"
+          python3 tools/ci_12g_patch.py toml "$T12/unixnu.toml"
+          mcopy -o -i "$IMG" "$T12/kernel.macho.adt" ::/EFI/UniXNU/Payloads/kernel.macho.adt
+          mcopy -o -i "$IMG" "$T12/unixnu.toml" ::/EFI/UniXNU/unixnu.toml
+          mcopy -n -i "$IMG" ::/EFI/UniXNU/Payloads/kernel.macho.adt "$T12/check.adt"
+          cmp "$T12/kernel.macho.adt" "$T12/check.adt"
+          rm -rf "$T12"
           mkdir -p .work/payload
           cp "$(dirname "$IMG")/payload.json" .work/payload/framework-payload.json
           python3 tools/ci_payload.py "$IMG" .work/payload/payload.img --framework .work/UniXNU/scripts
@@ -141,6 +155,10 @@ jobs:
           python3 tools/verify/verify_adt.py --adt .work/payload/kernel.macho.adt --require-model Mac17,11
           python3 tools/check_adt_identity.py --adt .work/payload/kernel.macho.adt
           rm -f .work/payload/kernel.macho.adt
+          MTOOLS_SKIP_CHECK=1 mcopy -n -i .work/payload/payload.img ::/EFI/UniXNU/unixnu.toml .work/payload/unixnu.toml
+          grep -q 'outside-bs=0 outside-splash-tail=0' .work/payload/unixnu.toml
+          grep -q 'default = "android"' .work/payload/unixnu.toml
+          rm -f .work/payload/unixnu.toml
           ls -l .work/payload
       - name: Encrypt the payload
         if: always()
