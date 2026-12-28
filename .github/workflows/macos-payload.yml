@@ -8,7 +8,7 @@ on:
   # workflow_dispatch needs this file on the default branch; on the fork branch a push
   # of .github/payload-request.json (prelink_run, seed_run) starts it on both runners.
   push:
-    branches: [locked-bl]
+    branches: [locked-bl-pl367-12g]
     paths: [.github/payload-request.json]
   workflow_dispatch:
     inputs:
@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.runner && format('["{0}"]', inputs.runner) || '["macos-26-intel","macos-26"]') }}
+        runner: ${{ fromJSON(inputs.runner && format('["{0}"]', inputs.runner) || '["macos-26"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -80,7 +80,7 @@ jobs:
       - name: Fetch and decrypt the inputs
         env:
           GH_TOKEN: ${{ secrets.TB710FU_PRELINK_TOKEN || github.token }}
-          PRELINK_REPO: ${{ inputs.prelink_repo }}
+          PRELINK_REPO: ${{ inputs.prelink_repo || 'bmk-keyeast/UniXNU-tb710fu-macos' }}
           KEY: ${{ secrets.TB710FU_ARTIFACT_KEY }}
         run: |
           set -euo pipefail
