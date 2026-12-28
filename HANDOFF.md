@@ -2,23 +2,54 @@
 
 Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 macOS 27.3이 슬롯 b로 네이티브 부팅한다. 슬롯 a는 안드로이드(KernelSU 루트)다.
 
+## 이어받는 에이전트에게 (여기부터)
+
+읽는 순서: 이 절 → "지금 상태" → "할 일" → [WORK.md](WORK.md) 2·2a·3절(부팅·서명, CI, 안전 규칙). 사용자에게는 **한국어로** 답한다.
+
+- **작업 브랜치는 `locked-bl-pl367`이다.** `locked-bl`은 옛 안정판(4 KiB 커널), `locked-bl-uefi32`는 펌웨어 전용, `main`·`dev`는 원본이다.
+- **이미지는 하나만 만든다**(사용자 결정 2026-12-28): 새 UEFI + 모든 최적화 + USB-C 화면 + 충전 제한 + RAM 확장. 변형은 원인을 가를 때만 만든다.
+- **바로 이어서 할 일:** USB-C 화면 수정(`4fbd14c`)이 든 커널로 최종 이미지 `slot-b-7g-opt2`를 만든다. 이 문서를 쓸 때 커널 run 52204206828(Intel)과 52204203168(arm64)이 돌고 있었다. 둘 중 성공한 것 하나를 쓴다. 산출물은 3일 뒤 사라지므로 늦으면 다시 돌린다. 명령은 "커널을 고쳐서 태블릿에 올리기"에 있다. `$PRIV/slot-b-7g-opt2`가 이미 있으면 `$PRIV/prep-7g-opt2.log`의 `VERIFY PASS`만 확인한다.
+- 만든 뒤에는 사용자에게 먼저 알리고, 태블릿을 안드로이드로 돌려 달라고 한다. 쓰고 나서 화면이 나오면 모니터를 꽂아 시험한다.
+
+사용자가 정한 것:
+- 검증된(`VERIFY PASS`) 이미지를 슬롯 b에 쓰고 재부팅하는 것은 다시 묻지 않아도 된다. 다른 파티션, EDL, 검증기 예외는 매번 묻는다. 사용자가 쓰고 있는 macOS를 말없이 재시동하지 않는다.
+- 기술 방향은 에이전트가 정한다. 과하게 복잡하게 만들지 않는다. 앱 하나하나 시험하는 일은 중지했다.
+- 지인 배포용 묶음은 만들지 않기로 했다. 다시 시작하지 않는다.
+- 실기에서 확인한 것만 "된다"고 말한다. 켜진 것과 빨라진 것은 다르다.
+
 ## 지금 상태
 
 | 이미지 (`tb710fu-macos-private/`) | 내용 | 상태 |
 |---|---|---|
-| `slot-b-6g-gpu-auto` | RAM 6 GiB, GPU, 메뉴 기본값 macOS | 실기 확인. **문제가 생기면 이걸로 되돌린다** |
-| `slot-b-6g-tp` | 위 + 트랙패드 누른 채 끌기 | 실기 확인 |
-| `slot-b-6g-x4` (커널 2b3909e) | 위 + 원격 로그인 유지, macOS 밝기 조절, X4 코어 우선 | 부팅·밝기·원격 로그인 유지·Wi-Fi 실기 확인. X4 사용 약 2배(할 일 2) |
-| `slot-b-6g-hw` (커널은 x4와 같음) | 위 + 소리·센서·동영상 파일, Bluetooth | **지금 설치됨.** Bluetooth 켜짐, 조도·가속도·방향 센서, 자동 밝기, 스피커 재생(앰프 4개 출력) 실기 확인 |
+| `slot-b-7g-opt-nodp` | 새 UEFI, 새 커널(run 52200490070, 4999572), GPU addon(run 52196302311), 아래 최적화 전부, 충전 제한 80 %, RAM 확장, 외부 화면 끔(`tb710fu-dp=0`) | **지금 설치됨**(2026-12-28 10:39). 화면·로그인 정상 |
+| `slot-b-7g-opt2` | 위 + 고친 USB-C 화면(`tb710fu-dp=2`) | **만드는 중. 최종 목표** |
+| `slot-b-7g-opt` | 위와 같으나 USB-C 화면 수정 전 | **쓰지 않는다.** 부팅은 되지만 화면이 초록 사각형에서 멈춘다 |
+| `slot-b-6g-hw` | 옛 커널·옛 UEFI, RAM 6 GiB, 소리·센서·Bluetooth | 실기 확인. **문제가 생기면 이걸로 되돌린다** |
+| `slot-b-6g-gpu-auto`, `-tp`, `-x4` | 그 이전 단계 | 실기 확인 |
+| `slot-b-6g-dim`, `slot-b-6g-pl367b-dp` | 밝기 수정만 / 최적화 없는 새 커널 | 부팅한 적 없음. 쓸 일 없음 |
 
-### 브랜치 `locked-bl-pl367` (2026-12-27, 실기 미확인)
+실기에서 확인한 것 (2026-12-28, `slot-b-7g-opt-nodp`):
 
-원본 `dev`(fec02b4, pl367)를 합쳤다: X4 3.3 GHz, UFS 읽기 경로, 스케줄러·유휴 전력, GPU 클럭. 지금 커널(run 52200490070)과 GPU addon(run 52196302311)은 CI를 통과했고, 태블릿에서는 아직 부팅하지 않았다. 할 일 2·3은 이 브랜치에서 이어 간다.
+| 항목 | 결과 | 근거 |
+|---|---|---|
+| RAM 확장 | `hw.memsize` 7,498,612,736 (7151 MiB = 6.98 GiB) | 사용자가 태블릿에서 읽음. 문서의 "7.1 GiB"는 원본 쪽 수치다 |
+| GPU 페이지 표 일관 읽기, 시스템 캐시, 주소별 TLB 무효화 | 켜짐 | `TB710FU A750: SMMU walk coherent=1 … mair-llcc=1 range-tlb=1` |
+| UFS WriteBooster | 켜짐 | `NATIVE_UFS WriteBooster: state=2 … error=0` |
+| Wi-Fi(DHCP까지), 전원 버튼 잠자기 | 됨 | 로그, 사용자 확인 |
+
+아직 확인하지 못한 것: SSBS·범위 TLBI·`vm-swapin-io`가 실제로 동작하는지(커널과 설정에 들어 있고 로그는 없다), **모든 최적화의 속도 이득**, 충전 제한이 실제로 걸리는지, 오래 쓸 때의 안정성, USB-C 화면.
+
+- 2026-12-28에 사용자가 Wi-Fi를 바꾼 뒤로 SSH가 시간 초과된다. 태블릿이 잠들었는지, 그 Wi-Fi가 기기끼리의 통신을 막는지 모른다.
+- 같은 날 USB 직렬 포트가 PC에서 나타났다 사라졌다 했다. 잠자기·케이블·새 커널 중 무엇 때문인지 모른다.
+- 자동 밝기는 꺼져 있다(60 % 고정). 밝기 수정이 든 새 커널에서 켜서 확인한다.
+
+### 이 브랜치가 옛 안정판과 다른 점
+
+원본 `dev`(fec02b4, pl367)를 합쳤다: X4 3.3 GHz, UFS 읽기 경로, 스케줄러·유휴 전력, GPU 클럭.
 
 - 원본과 다르게 둔 것: 0019(슬롯 b를 0x7F로 표시)는 뺐다. 두 손가락 끌기, 밝기 하한, 오디오 마운트 로그는 우리 것을 유지했다. 우리 0023의 X4 마스크는 원본 0039·0048·0050으로 바꿨다. `uefi-lzma.yml`과 `tools/ci_firmware.py`는 지웠다(원본이 unixnu-tb710uefi로 옮김. `locked-bl` 기록에 있음).
-- **앞으로 이미지는 하나만 만든다**(사용자 결정 2026-12-28): 새 UEFI + 모든 최적화 + USB-C 화면(`tb710fu-dp=2`) + 충전 제한 + RAM 약 7.1 GiB. 변형을 따로 만들지 않는다.
 - Y700 Gen 4 포트(chenyuhao0628/legion-y700-gen4-macos, BSD-2-Clause-Patent)에서 가져온 것: USB 호스트 중 잠자기 막기(함정 64), PD 충전기를 USB 기기로 보지 않기(69), ADT `no-effaceable-storage=1`(79. 설치용 ADT에는 따로 넣어야 함), 화면 키보드의 가상 하드웨어 입력(아래).
-- 최적화(2026-12-28에 모두 넣음. **실기 미확인, 이득 미측정**). 문제가 생기면 오른쪽 부팅 인자로 하나씩 끈다.
+- 최적화(2026-12-28에 모두 넣음. 켜진 것을 확인한 항목은 위 표, **이득은 미측정**). 문제가 생기면 오른쪽 부팅 인자로 하나씩 끈다.
 
 | 내용 | 끄기 | 근거 |
 |---|---|---|
@@ -41,15 +72,13 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
   - 하지 않는 것: GPU 903 MHz 초과(이 칩 등급의 순정 표 최대값이고, 원본이 950 MHz 이상에서 클럭 붕괴를 봤다), GPU IFPC(Y700 함정 72, 멈춤).
   - UFS MCQ(큐 4개): 같은 칩의 caihong에는 들어 있고(`PadUfsMcq.inc`), Y700(다른 칩)은 조사 뒤 보류했다. 우리 어댑터(0013–0021)와 구조가 달라 옮기는 일이 크다. 2번 다음에 본다.
 - **충전 제한** (`Tb710fuBattmgr`, 실기 미확인): macOS 설정의 충전 한도를 따라가게 하는 서비스(`tools/tb710fu-charge-limit.sh`)는 `sudo ./install-services.sh`로 설치한다. 설정에 그 슬라이더가 이 기기에서 보이는지는 모른다(80–100 %만 고를 수 있음). 서비스 없이: 부팅 인자 `tb710fu-charge-limit=80` 또는 `sudo sysctl kern.tb710fu_charge_limit=80`(재시동하면 사라짐). 0 또는 50–99. 한도에서 충전 전류를 0으로 두고, 5 % 아래로 내려가거나 충전기를 빼거나 끄면 펌웨어의 최대값(속성 11)으로 되돌린다. 기본은 끔.
-- **USB-C 화면 출력** (`Tb710fuDp.cpp`, `GopExternalDisplay.cpp`, 실기 미확인): 부팅 인자 `tb710fu-dp`, 기본 0(끔), 1은 링크 연결과 색 막대, 2는 두 번째 바탕화면. 이전의 복제 코드(`Tb710fuDpPhy.h`, `Tb710fuDpScanout.h`)는 화면이 나올 수 없는 상태라 지웠다. UniXNU-caihong의 PadDp를 옮기고 레노버 SM8650 커널과 대조했다. 8비트 SDR, 최대 3840×2160이고 소리는 없다. 시험 순서: `1`로 색 막대 확인 → `2`. 상태는 `sysctl kern.tb710fu_dp_status`로 본다. 모니터 표면은 화면 SMMU 슬롯 8–11을 쓴다(`patches/ufs/0017`: 8 → 12칸).
+- **USB-C 화면 출력** (`package/Tb710fuOtg/Tb710fuDp.cpp`, `package/GopExternalDisplay.cpp`, 실기 미확인): 부팅 인자 `tb710fu-dp`, 기본 0(끔), 1은 링크 연결과 색 막대, 2는 두 번째 바탕화면. 이전의 복제 코드(`Tb710fuDpPhy.h`, `Tb710fuDpScanout.h`)는 화면이 나올 수 없는 상태라 지웠다. UniXNU-caihong의 PadDp를 옮기고 레노버 SM8650 커널과 대조했다. 8비트 SDR, 최대 3840×2160이고 소리는 없다. 최종 이미지는 `2`다. 화면이 안 나오면 `1`로 색 막대부터 본다. 상태는 `sysctl kern.tb710fu_dp_status`로 본다. 모니터 표면은 화면 SMMU 슬롯 8–11을 쓴다(`patches/ufs/0017`: 8 → 12칸).
 - **12-27에 만든 `slot-b-6g-pl367`·`-dp`는 쓰면 안 된다**(2026-12-28에 지움). 새 커널은 16 KiB 페이지라 물리·가상 주소가 32 MiB 단위로 맞아야 하는데, 지금 쓰는 UEFI의 DarwinBoot(5243c68)는 2 MiB 단위로만 맞춘다. 부팅하면 커널로 넘어간 직후 멈춘다. `VERIFY PASS`는 서명만 보므로 이것을 못 잡았다. 이제 `build_image.sh`가 `check_align.py`로 거부한다.
 - 짝이 맞는 UEFI: 브랜치 `locked-bl-uefi32`(우리 펌웨어 그대로, DarwinBoot만 65b337aa)의 `uefi-lzma.yml` → `tools/locked/make_carrier.sh FIRMWARE_DIR uefi32` → `CARRIER=$PRIV/tools/carrier-uefi32/boot-carrier.img build_image.sh …`. 옛 4 KiB 커널도 이 UEFI로 부팅할 수 있는 정렬이다.
 - 부팅 인자를 원본 pl367에 맞췄다: `serial=3 debug=0x14e diag=1 vm_compression_limit=…`를 빼고 `kc-segment-release=1`(약 40 MiB 회수), `kern.maxvnodes=98304`. `log=1`은 우리 디스크 로그라서 남긴다.
-- **지금 설치된 이미지** `slot-b-7g-opt-nodp`(2026-12-28 10:39): 커널 run 52200490070(4999572), GPU addon run 52196302311, 새 UEFI, 위 최적화 전부, 충전 제한 80 %, RAM 약 7.1 GiB 설정, 외부 화면 끔(`tb710fu-dp=0`). **실기에서 화면이 나온다.** 로그로 확인: GPU 시작, `SMMU walk coherent=1 mair-llcc=1 range-tlb=1`, WriteBooster `state=2`(켜짐), 내장 화면 첫 그림. 아직 안 본 것: `hw.memsize`, 속도, 충전 제한, 오래 쓸 때의 안정성.
-- `slot-b-7g-opt`(`tb710fu-dp=2`)는 **쓰지 않는다**: macOS는 부팅되지만 화면이 초록 사각형에서 멈춘다. 연결 안 된 외부 화면이 내장 화면의 첫 그림보다 먼저 등록돼, WindowServer가 그것을 골랐다. 이제 내장 화면이 첫 그림을 받고 모니터 링크가 된 뒤에만 등록한다(실기 미확인). 이 수정이 든 커널로 통합 이미지를 다시 만든다.
-- macOS가 떠 있으면 PC에 USB 직렬 포트(`USB\VID_1209&PID_0001`)가 생기고 커널 로그가 나온다. 화면이 안 나와도 이것으로 원인을 볼 수 있다.
-- RAM 약 7.1 GiB: 비공개 ADT `adt-tb19-7g`(`dram-base` 0x80000000, `dram-size` 0x980000000), 커널 0044, 그리고 `unixnu.toml` 명령줄의 `outside-bs=0 outside-splash-tail=0`. 뒤의 둘은 DarwinBoot가 읽으므로 **`EXTRA_ARGS`에 넣으면 아무 효과가 없다.** 12-25의 6.3 GiB 시도(옛 커널, 이 인자 없음)는 멈췄으므로 이 이미지에서 가장 위험한 부분이다.
-- `slot-b-6g-dim`: 밝기가 끝없이 내려가던 문제를 고친 이미지. `VERIFY PASS`, 아직 쓰지 않음. 먼저 개인 백업을 한다.
+- **USB-C 화면이 내장 화면을 막았던 이유와 수정**(`4fbd14c`, 수정은 실기 미확인): 연결 안 된 외부 화면이 내장 화면의 첫 그림보다 먼저 등록돼, WindowServer가 그것을 골랐다(로그에 type 1과 `verify_swap failed`만 있고 type 0 설정이 없음). 이제 내장 화면이 첫 그림을 받고 모니터 링크가 된 뒤에만 등록한다(`tb710fu_ext_display_attach`).
+- **실시간 로그**: macOS가 떠 있으면 PC에 USB 직렬 포트(`USB\VID_1209&PID_0001`)가 생긴다. `$PY tools/locked/usb_log.py OUT.log 60`(pyserial 필요)이 커널 로그를 받는다. 화면이 안 나와도 된다. 처음 연결하면 버퍼에 남은 로그부터 나온다.
+- RAM 확장: 비공개 ADT `adt-tb19-7g`(`dram-base` 0x80000000, `dram-size` 0x980000000), 커널 0044, 그리고 `unixnu.toml` 명령줄의 `outside-bs=0 outside-splash-tail=0`. 뒤의 둘은 DarwinBoot가 읽으므로 **`EXTRA_ARGS`에 넣으면 아무 효과가 없다.** 12-25의 6.3 GiB 시도(옛 커널, 이 인자 없음)는 멈췄지만 이 조합으로는 두 번 부팅했다. 부트로더가 쓰던 영역은 넣지 않는다(원본: 로그인 뒤 멈춤).
 
 지금 슬롯 b는 1회용으로 부팅했으므로, **macOS를 재시동하면 안드로이드로 간다.** 돌아오려면 안드로이드에서 KernelSU 앱 → 모듈 "Reboot to macOS"(v2)를 누른다.
 
@@ -62,14 +91,14 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 | 전·후면 카메라 | macOS에 장치로 보임 | 화면이 나오는지는 미확인 |
 | 하드웨어 동영상(Iris33), USB 3.0 OTG, 펜, PlayCover | 미확인 | 동영상 펌웨어 `vpu33_4v.mbn`도 빠져 있어 넣었다(드라이버가 읽음, 재생 미확인) |
 | App Store | 미확인 | 스토어 설정은 받아 온다. Apple 계정 인증 때 기기 인증서(BAA) 단계는 매번 실패하지만 macOS는 무시하고 진행한다. 로그인 결과는 사용자가 확인해야 한다 |
-| 소리 | 스피커 재생됨 | 앰프 설정 `aw88461_tb710fu.bin`과 플러그인이 addon에 빠져 있었다. 플러그인은 한 번 수동 복사(할 일 1). 마이크는 장치로 보이나 녹음 미확인 |
+| 소리 | 스피커 재생됨 | 앰프 설정 `aw88461_tb710fu.bin`과 플러그인이 addon에 빠져 있었다. 플러그인은 한 번 수동 복사(할 일 5). 마이크는 장치로 보이나 녹음 미확인 |
 | 자동 밝기, 방향 센서 | 됨 | `sensors.pack`과 부팅 인자 `tb710fu-als=1`이 빠져 있었다. **화면 자동 회전은 안 됨**: OPDTouchControl 앱(`tools/tb710fu-touch-suite`)이 필요 |
 | Bluetooth | 켜짐 | `bluetoothd`가 `kern.hv_vmm_present`를 보고 `APPLE_VIRTUAL`로 떨어졌다. `vmm-hide`에 `bluetoothd`를 넣어 해결. 기기 연결은 미확인 |
 | 설정의 에너지 모드 연동 | 설치 안 함 | `tablet-services.yml` 산출물의 `sudo ./install-services.sh`. 없으면 커널은 항상 자동(Balanced)이다 |
 | 메뉴 막대·잠금 화면 터치 도구 | 설치 안 함 | `tools/tb710fu-touch-suite` |
 | 부팅 메뉴의 0x7F | 일부러 안 씀 | 우리는 1회 시도 뒤 안드로이드 복귀 |
 
-우리 바탕은 원본 `main`(4c507c1, 2026-12-22)의 전부다. 원본 `dev`에는 새 커밋이 62개 있다(2026-12-25 기준).
+이 표는 옛 이미지(`slot-b-6g-hw`)에서 확인한 것이다. 새 커널에서 소리, 센서, Bluetooth는 다시 확인해야 한다. 원본 `dev`에서 아직 안 가져온 것(선택): 동영상 성능(d1b37bb, 42c3662, be417c2, 95e62b8), 소리 크기 저장(a996221), USB 배터리 팩(b1ef34b), 포고 키보드·트랙패드 개편(d026428), 카메라(14021e7).
 
 ## 준비
 
@@ -84,7 +113,7 @@ Lenovo TB710FU(Snapdragon 8 Gen 3, RAM 8 GB, 256 GB, 잠긴 부트로더)에서 
 
 ```sh
 mkdir -p ~/tb710fu && cd ~/tb710fu
-git clone -b locked-bl https://github.com/bmk-keyeast/UniXNU-tb710fu-macos.git
+git clone -b locked-bl-pl367 https://github.com/bmk-keyeast/UniXNU-tb710fu-macos.git
 bash UniXNU-tb710fu-macos/tools/locked/setup_mac.sh     # Homebrew 필요. 마지막에 빠진 것을 알려 준다
 gh auth login                                           # CI 산출물을 받을 때. 로그인은 사용자가 한다
 ```
@@ -96,15 +125,24 @@ gh auth login                                           # CI 산출물을 받을
 
 ## 커널을 고쳐서 태블릿에 올리기
 
-1. 소스를 고치고 `locked-bl`에 푸시한다(`[skip ci]`).
-2. 빌드: `gh workflow run macos-kernel.yml --ref locked-bl -f stage=prelink -f runner=macos-26-intel` (약 30분). arm64 `macos-26`은 러너를 못 잡고 취소되는 일이 많다. 산출물은 **3일** 뒤 사라진다.
-3. 이미지: `tools/locked/build_image.sh RUN:<run id> TAG` → `$PRIV/slot-b-TAG`. 마지막에 `VERIFY PASS`가 없으면 쓰지 않는다.
+1. 소스를 고치고 `locked-bl-pl367`에 푸시한다(`[skip ci]`).
+2. 빌드: `gh workflow run macos-kernel.yml -R bmk-keyeast/UniXNU-tb710fu-macos --ref locked-bl-pl367 -f stage=prelink -f runner=macos-26-intel` (약 20분. arm64 `macos-26`은 약 12분이지만 러너를 못 잡는 일이 많아 둘 다 돌린다). `-R`을 빼면 원본 저장소를 볼 수 있다. 산출물은 **3일** 뒤 사라진다. 로그 앞쪽 bootstrap 단계의 `symbol(s) not found`는 늘 나오는 것이라 실패 원인이 아니다.
+3. 최종 이미지(약 2분). 새 커널은 `CARRIER`로 새 UEFI를 꼭 지정한다. 기본값은 옛 UEFI라 `check_align.py`가 거부한다.
+
+   ```sh
+   . tools/locked/env.sh        # 윈도우 PC는 그 전에: . ../tb710fu-macos-private/tools/winenv.sh
+   export CARRIER="$PRIV/tools/carrier-uefi32/boot-carrier.img" TB710FU_REPO=bmk-keyeast/UniXNU-tb710fu-macos
+   export EXTRA_ARGS="wifi=5 bt=4 tb710fu-cdc=1 audio=4 tb710fu-als=1 tb710fu-charge-limit=80 vm-swapin-io=1 tb710fu-dp=2"
+   bash tools/locked/build_image.sh RUN:<run id> 7g-opt2 "$PRIV/payload-7g-opt/payload.img"
+   ```
+
+   바탕 payload에 새 ADT, GPU addon, 명령줄이 들어 있고 커널만 바뀐다. `ALIGN CHECK`, `FAT CHECK PASS`, `VERIFY PASS`가 모두 나와야 한다. 인자만 바꾸려면 `RUN:` 대신 `$WORK/TAG/kernel.raw`를 준다.
 4. 태블릿을 안드로이드로 부팅하고 USB로 연결한 뒤: `tools/locked/flash_slot_b.sh $PRIV/slot-b-TAG/slot-b`. 슬롯 b를 쓰고, 대조하고, 시도 횟수를 1로 맞추고, macOS로 재부팅한다.
 5. 부팅에 실패하거나 macOS를 재시동하면 안드로이드로 돌아온다. 그때 `tools/locked/read_klog.sh $PRIV/klog-N`으로 직전 macOS 커널 로그를 받는다(재시동·비정상 종료 때 저장됨. 패닉은 저장되지 않는다).
 
 `build_image.sh`가 하는 일: 커널에 진입 색 띠(`probe_fileset.py`)와 로그 저장 + 추가 인자(`probe_klog.py`)를 넣고, 봉인하고, LZMA로 눌러 기존 payload의 커널만 바꾸고(`fat_replace.py`), 슬롯 b 세 파일을 서명해 실제 libavb로 검증한다. 2026-12-25에 `slot-b-6g-tp`를 다시 만들어 서명용 무작위 salt를 빼고 똑같이 나오는 것을 확인했다.
 
-- 부팅 인자는 payload의 `/EFI/UniXNU/unixnu.toml`에 있고 **1023바이트가 한도**다(지금 1020). 넘치는 것은 `EXTRA_ARGS`로 커널 안에 넣는다.
+- 부팅 인자는 payload의 `/EFI/UniXNU/unixnu.toml`에 있고 **1023바이트가 한도**다(지금 998). 넘치는 것은 `EXTRA_ARGS`로 커널 안에 넣는다. DarwinBoot가 읽는 인자(`outside-*` 등)는 toml에만 넣는다.
 - 안드로이드에서 macOS로 가기: KernelSU 앱 → 모듈 "Reboot to macOS" → 실행 버튼. 소스는 `tools/locked/ksu-switch-to-macos/`(세 파일을 zip으로 묶어 설치). v2부터 시도 횟수를 1로 맞춘다.
 
 ## 태블릿에 접속하기
@@ -122,15 +160,17 @@ JXA 함정: NSInteger는 문자열로 온다(`Number()` 필요). 구조체를 �
 
 ## 할 일 (중요한 순서)
 
-1. **소리 플러그인 자동 연결.** 커널 0022가 `/private/var/ngpu/audio`를 `/Library/Audio/Plug-Ins/HAL`에 마운트해야 하는데 우리 기기에서는 마운트되지 않는다(파일은 `/private/var/ngpu/audio`에 도착함). 결과(`native_gpu_addon4_stage/status`)를 커널이 찍지 않아 원인 미확인. 지금은 사용자가 한 번 복사해서 쓴다: `sudo cp -R /private/var/ngpu/audio/Tb710fuAudio.driver /Library/Audio/Plug-Ins/HAL/ && sudo killall coreaudiod`. Data를 초기화하거나 플러그인을 새로 빌드하면 다시 복사해야 한다(새 cdhash는 trust cache에도 필요).
-2. **X4 코어 마저 올리기.** 우리 수정(0023의 migration mask)으로 바쁜 스레드 하나의 X4 표본이 약 14 % → 28~34 %가 됐다(부하 1.2일 때 `tools/macos/bench-cores.js 10 33` 두 번). 대신 코어 이동이 10초에 56회 → 약 180회로 늘었다. 아직 대부분은 A720에서 돈다. 원본 `dev`의 `patches/xnu/platform/0039-tb710fu-edge-prime-rebalance.patch`(원본 측정 0 → 24 %)와 비교해 나은 쪽을 고른다. 부하가 높을 때 재면 값이 의미 없다.
-3. **원본 `dev` 합치기.** 저장소 읽기 898 → 1390–1519 MB/s, 메모리 40 MiB 회수, GPU 클럭 안정화 등이 있다. 원본도 일부는 "공식 확인 전"이라고 적었다. 패치 폴더 구조가 바뀌었으므로(`core`/`platform`) 별도 브랜치에서 합치고, 한 번에 하나씩 실기에서 확인한다. 미리 합쳐 보면 충돌은 세 파일뿐이다(`uefi-lzma.yml`, `tools/ci_firmware.py`, `scripts/build-tb710fu-native-metal-v2.py`).
-4. **잠자기 뒤 시계가 늦어진다.** 커버를 닫았다 열자 165초 느렸고 바로 맞춰지지 않았다. 잠든 동안 시간이 흐르지 않는 것으로 보인다(`IOPMrootDomain`, RTC, `timed` 쪽 확인).
-5. **사진 앱을 열면 커널 패닉**(1회, 화면 글자와 로그 없이 재부팅). 다른 원인 불명 재부팅도 1회. 패닉 문구를 화면에 그리는 `probe_bands.py --panic-text`는 `probe_klog.py`와 같은 빈 공간(ENTRY+0x200..0xB70)을 써서 함께 못 넣는다. 자리를 옮기거나 패닉 때 로그를 저장하게 해야 한다.
-6. **로그인 화면에서 audiomxd가 쉬지 않고 재접속**해 CPU를 쓴다. 로그인하면 멈춘다.
-7. **GPU 진단 패치 0054 빌드**(`macos-gpu-addon.yml`): Intel 러너가 끊겨 실패했다(코드 오류 아님). 다시 돌리면 된다.
-8. USB-C 화면 출력과 충전 제한을 실기에서 시험한다(위 `locked-bl-pl367` 절). 모니터와 DP 지원 USB-C 케이블이 필요하다.
-9. 저장 공간 확장: `unixnu`(100 GiB)는 userdata(114.7 GiB) 바로 뒤에 있다. userdata 끝을 잘라 두 번째 파티션으로 만들고 드라이버가 추가 디스크로 보여 주는 방법이면 macOS를 유지할 수 있다(미착수).
-10. 화면 자동 회전(OPDTouchControl), 마이크 녹음, 동영상 디코드, Bluetooth 기기 연결 확인.
+1. **최종 이미지 `slot-b-7g-opt2`를 만들고 쓰고 확인한다.** 화면이 나오는지 → 모니터와 DP 지원 USB-C 케이블을 꽂아 두 번째 화면이 나오는지 → 뺐다 꽂아도 되는지. `sysctl kern.tb710fu_dp_status`. 실패하면 `tb710fu-dp=0`인 `slot-b-7g-opt-nodp`로 되돌린다.
+2. **충전 제한 확인.** `sysctl kern.tb710fu_charge_limit`(80이어야 함), 80 %에서 충전이 멈추는지. macOS 설정과 연결하는 서비스는 `$PRIV/services-52194883373`에 있고 사용자가 `sudo ./install-services.sh`로 설치한다.
+3. **안정성과 이득 측정.** 며칠 써 보고, 최적화를 하나씩 끈 상태와 비교한다. 이상하면 위 표의 끄기 인자로 범위를 좁힌다. USB 직렬 포트가 끊기던 이유도 본다.
+4. **새 화면 키보드 설치**(위 "화면 키보드" 절). 태블릿에는 예전 파일이 있다.
+5. **소리 플러그인 자동 연결.** 커널 0022가 `/private/var/ngpu/audio`를 `/Library/Audio/Plug-Ins/HAL`에 마운트해야 하는데 우리 기기에서는 마운트되지 않는다(파일은 `/private/var/ngpu/audio`에 도착함). 결과(`native_gpu_addon4_stage/status`)를 커널이 찍지 않아 원인 미확인. 지금은 사용자가 한 번 복사해서 쓴다: `sudo cp -R /private/var/ngpu/audio/Tb710fuAudio.driver /Library/Audio/Plug-Ins/HAL/ && sudo killall coreaudiod`. Data를 초기화하거나 플러그인을 새로 빌드하면 다시 복사해야 한다(새 cdhash는 trust cache에도 필요).
+6. **X4 코어 사용 다시 재기.** 옛 이미지에서는 우리 수정으로 약 14 % → 28~34 %였다(`tools/macos/bench-cores.js 10 33`, 부하가 낮을 때). 지금 커널은 원본 0039·0048·0050을 쓰며 아직 재지 않았다.
+7. **잠자기 뒤 시계가 늦어진다.** 커버를 닫았다 열자 165초 느렸고 바로 맞춰지지 않았다. 잠든 동안 시간이 흐르지 않는 것으로 보인다(`IOPMrootDomain`, RTC, `timed` 쪽 확인).
+8. **사진 앱을 열면 커널 패닉**(1회, 화면 글자와 로그 없이 재부팅). 다른 원인 불명 재부팅도 1회. 패닉 문구를 화면에 그리는 `probe_bands.py --panic-text`는 `probe_klog.py`와 같은 빈 공간(ENTRY+0x200..0xB70)을 써서 함께 못 넣는다. 자리를 옮기거나 패닉 때 로그를 저장하게 해야 한다.
+9. **로그인 화면에서 audiomxd가 쉬지 않고 재접속**해 CPU를 쓴다. 로그인하면 멈춘다.
+10. 저장 공간 확장: `unixnu`(100 GiB)는 userdata(114.7 GiB) 바로 뒤에 있다. userdata 끝을 잘라 두 번째 파티션으로 만들고 드라이버가 추가 디스크로 보여 주는 방법이면 macOS를 유지할 수 있다(미착수).
+11. 화면 자동 회전(OPDTouchControl), 마이크 녹음, 동영상 디코드, 카메라 화면, Bluetooth 기기 연결, App Store 로그인 확인.
+12. 개인 백업: SMB 서버가 다시 연결되면 한다.
 
-해 봤는데 안 된 것: RAM 6.3 GiB(부팅 멈춤), 백그라운드 분석 서비스 끄기(SIP가 막음).
+해 봤는데 안 된 것: 백그라운드 분석 서비스 끄기(SIP가 막음).
