@@ -25,8 +25,8 @@ on:
       runner:
         description: Hosted macOS 26 image; intel when arm64 capacity is short
         type: choice
-        options: [macos-26, macos-26-intel]
-        default: macos-26
+        options: [macos-15, macos-26, macos-26-intel]
+        default: macos-15
 permissions:
   contents: read
   actions: read
@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.runner && format('["{0}"]', inputs.runner) || '["macos-26"]') }}
+        runner: ${{ fromJSON(inputs.runner && format('["{0}"]', inputs.runner) || '["macos-15"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
