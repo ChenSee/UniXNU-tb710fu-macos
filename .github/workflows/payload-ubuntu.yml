@@ -1,0 +1,172 @@
+name: TB710FU macOS 27 payload FAT (ubuntu fast path)
+# First-install payload for the locked-bootloader fork: the framework payload step
+# (kernel, ADT with the device seed, verified trust cache and NGPUADD2 addon, Data
+# seed), repacked by tools/ci_payload.py with an LZMA kernel at board.toml size_mib.
+# The ADT carries the device serial and the seed is per-device, so the output is
+# uploaded only encrypted (TB710FU_ARTIFACT_KEY), like macos-userdata.yml.
+on:
+  # workflow_dispatch needs this file on the default branch; on the fork branch a push
+  # of .github/payload-request.json (prelink_run, seed_run) starts it on both runners.
+  push:
+    branches: [locked-bl-pl367-12g]
+    paths: [.github/payload-ubuntu-request.json]
+  workflow_dispatch:
+    inputs:
+      prelink_run:
+        description: macos-kernel.yml run id whose prelink artifact supplies kernel.macho
+        required: false
+      prelink_repo:
+        description: repository holding the prelink run (empty = this repository)
+        required: false
+        default: ""
+      seed_run:
+        description: macos-userdata.yml run id whose encrypted Data seed to use
+        required: false
+      runner:
+        description: Hosted macOS 26 image; intel when arm64 capacity is short
+        type: choice
+        options: [macos-15, macos-26, macos-26-intel]
+        default: macos-15
+permissions:
+  contents: read
+  actions: read
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  PROFILE: macos-27.3-26C5035r
+defaults:
+  run:
+    shell: bash
+jobs:
+  payload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the pinned official framework
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UniXNU/UniXNU
+          ref: 0c1bac3d51a3009dca1708b15a5198f4b43d057a
+          path: .work/UniXNU
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.13'
+      - name: Install dtc, mtools, llvm-nm and OpenSSL
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq device-tree-compiler mtools llvm openssl
+          if ! command -v llvm-nm; then
+            NM=$(ls /usr/bin/llvm-nm-[0-9]* | head -1)
+            sudo ln -sf "$NM" /usr/local/bin/llvm-nm
+          fi
+          dtc --version
+          llvm-nm --version | head -1
+          command -v mformat mcopy mdir
+          echo "OPENSSL=openssl" >> "$GITHUB_ENV"
+      - name: Fetch and decrypt the inputs
+        env:
+          GH_TOKEN: ${{ secrets.TB710FU_PRELINK_TOKEN || github.token }}
+          PRELINK_REPO: ${{ inputs.prelink_repo || 'bmk-keyeast/UniXNU-tb710fu-macos' }}
+          KEY: ${{ secrets.TB710FU_ARTIFACT_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$KEY"
+          PRELINK_RUN="${{ inputs.prelink_run }}"; SEED_RUN="${{ inputs.seed_run }}"
+          if [ -z "$PRELINK_RUN" ]; then
+            PRELINK_RUN=$(python3 -c 'import json;print(json.load(open(".github/payload-request.json"))["prelink_run"])')
+            SEED_RUN=$(python3 -c 'import json;print(json.load(open(".github/payload-request.json"))["seed_run"])')
+          fi
+          gh run download "$PRELINK_RUN" -R "${PRELINK_REPO:-$GITHUB_REPOSITORY}" -D .work/in/prelink
+          gh run download "$SEED_RUN" -R "$GITHUB_REPOSITORY" \
+            -n "tb710fu-data-seed-$SEED_RUN" -D .work/in/seed
+          mkdir -p .work/in/seed/plain
+          "$OPENSSL" enc -d -aes-256-ctr -pbkdf2 -iter 200000 -pass env:KEY \
+            -in .work/in/seed/outputs.tar.enc | tar -x -C .work/in/seed/plain
+          K=$(find .work/in/prelink -path '*/kernel/kernel.macho' | head -1)
+          test -f "$K" && test -f .work/in/seed/plain/data.dbr
+          echo "KERNEL=$PWD/$K" >> "$GITHUB_ENV"
+          echo "SEED=$PWD/.work/in/seed/plain/data.dbr" >> "$GITHUB_ENV"
+          (cd assets/verified && sha256sum -c SHA256SUMS.txt)
+          ls -l "$K" .work/in/seed/plain/data.dbr
+      - name: Build the framework payload, then repack it at the board size
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.TB710FU_UNIQUE_CHIP_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$UNIXNU_UNIQUE_CHIP_ID"
+          ROOT=$PWD
+          # The framework copies the uncompressed kernel; give it room, then repack.
+          cp board.toml "$RUNNER_TEMP/board.toml"
+          sed -i 's/^size_mib = 86$/size_mib = 256/' board.toml
+          grep -q '^size_mib = 256$' board.toml
+          cd .work/UniXNU
+          # The framework refuses a command line over 1000 bytes; this board's canonical
+          # macOS 27.3 args are 1019 and tools/tb710fu_bootargs.py (BOOT_ARGS_LIMIT 1020)
+          # is the device's authority: DarwinBoot copies into a 1024-byte buffer.
+          LIMIT=$(python3 -c 'import sys;sys.path.insert(0,sys.argv[1]);import tb710fu_bootargs as b;print(b.BOOT_ARGS_LIMIT)' "$ROOT/tools")
+          test "$LIMIT" -le 1023
+          grep -q 'if len(line) > 1000:' scripts/unixnu/payload.py
+          sed -i "s/if len(line) > 1000:/if len(line) > $LIMIT:/" scripts/unixnu/payload.py
+          python3 unixnu defconfig tb710fu_macos_defconfig -D "$ROOT" --os "$PROFILE"
+          python3 unixnu build payload -D "$ROOT" --os "$PROFILE" \
+            --kernel "$KERNEL" \
+            --trust-cache "$ROOT/assets/verified/v55-nativemetal-touch-wifi.trustcache" \
+            --gpu-addon "$ROOT/assets/verified/v55-nativemetal-touch-wifi-bt.gpuaddon" \
+            --data-ramdisk "$SEED"
+          cd "$ROOT"
+          cp "$RUNNER_TEMP/board.toml" board.toml
+          git diff --exit-code board.toml
+          IMG=$(find .work/UniXNU/out -path '*/payload/payload.img' | head -1)
+          test -f "$IMG"
+          # 12 GiB SKU (docs/MEMORY_MAP_12GB.md): the pinned framework caps owned_memory_size at
+          # 8 GiB, so rewrite the ADT window and the DarwinBoot args in the framework payload
+          # before ci_payload.py repacks it. This branch targets the 12 GiB TB710FU only.
+          T12="$RUNNER_TEMP/p12"; rm -rf "$T12"; mkdir -p "$T12"
+          export MTOOLS_SKIP_CHECK=1
+          mcopy -n -i "$IMG" ::/EFI/UniXNU/Payloads/kernel.macho.adt "$T12/kernel.macho.adt"
+          mcopy -n -i "$IMG" ::/EFI/UniXNU/unixnu.toml "$T12/unixnu.toml"
+          python3 tools/ci_12g_patch.py adt "$T12/kernel.macho.adt"
+          python3 tools/ci_12g_patch.py toml "$T12/unixnu.toml"
+          mcopy -o -i "$IMG" "$T12/kernel.macho.adt" ::/EFI/UniXNU/Payloads/kernel.macho.adt
+          mcopy -o -i "$IMG" "$T12/unixnu.toml" ::/EFI/UniXNU/unixnu.toml
+          mcopy -n -i "$IMG" ::/EFI/UniXNU/Payloads/kernel.macho.adt "$T12/check.adt"
+          cmp "$T12/kernel.macho.adt" "$T12/check.adt"
+          rm -rf "$T12"
+          mkdir -p .work/payload
+          cp "$(dirname "$IMG")/payload.json" .work/payload/framework-payload.json
+          python3 tools/ci_payload.py "$IMG" .work/payload/payload.img --framework .work/UniXNU/scripts
+          python3 tools/check_payload_fat.py .work/payload/payload.img
+          # The ADT the generator built from dts/tb710fu.dts must pass the board's own gates.
+          MTOOLS_SKIP_CHECK=1 mcopy -n -i .work/payload/payload.img ::/EFI/UniXNU/Payloads/kernel.macho.adt .work/payload/kernel.macho.adt
+          python3 tools/verify/verify_adt.py --adt .work/payload/kernel.macho.adt --require-model Mac17,11
+          python3 tools/check_adt_identity.py --adt .work/payload/kernel.macho.adt
+          rm -f .work/payload/kernel.macho.adt
+          MTOOLS_SKIP_CHECK=1 mcopy -n -i .work/payload/payload.img ::/EFI/UniXNU/unixnu.toml .work/payload/unixnu.toml
+          grep -q 'outside-bs=0 outside-splash-tail=0' .work/payload/unixnu.toml
+          grep -q 'default = "android"' .work/payload/unixnu.toml
+          rm -f .work/payload/unixnu.toml
+          ls -l .work/payload
+      - name: Encrypt the payload
+        if: always()
+        env:
+          KEY: ${{ secrets.TB710FU_ARTIFACT_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p .work/private .work/payload
+          LOGS=$(find .work/UniXNU/out -type d -name logs | head -1 || true)
+          [ -n "$LOGS" ] && cp -R "$LOGS" .work/payload/framework-logs || true
+          tar -C .work/payload -cf - . | "$OPENSSL" enc -aes-256-ctr -pbkdf2 -iter 200000 -salt \
+            -pass env:KEY -out .work/private/payload.tar.enc
+          ls -l .work/private
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: tb710fu-payload-ubuntu-${{ github.run_id }}
+          path: .work/private/
+          compression-level: 0
+          retention-days: 7
